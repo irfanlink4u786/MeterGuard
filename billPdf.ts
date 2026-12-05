@@ -57,9 +57,10 @@ export function parseDate(raw: string): string | null {
 export function parseMonth(raw: string): string | null {
   const m = fixOcrDate(raw).replace(/\b([A-Z0-9]{3})(?=\s*\d{2}\b)/gi, x => fixOcrDate(x + ' 26').slice(0, -3)).match(MONTH_RE);
   if (!m) return null;
-  if (m[3]) { const mo = Number(m[3]); return mo >= 1 && mo <= 12 ? `${m[4]}-${pad(mo)}` : null; }
+  const okYear = (y: number) => y >= new Date().getFullYear() - 2 && y <= new Date().getFullYear() + 1;
+  if (m[3]) { const mo = Number(m[3]); return mo >= 1 && mo <= 12 && okYear(Number(m[4])) ? `${m[4]}-${pad(mo)}` : null; }
   const mo = MONTHS[m[1].toLowerCase()];
-  return mo ? `${year(m[2])}-${pad(mo)}` : null;
+  return mo && okYear(year(m[2])) ? `${year(m[2])}-${pad(mo)}` : null;
 }
 
 function toLines(items: Item[]): Line[] {
