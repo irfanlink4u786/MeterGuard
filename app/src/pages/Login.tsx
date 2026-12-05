@@ -1,12 +1,23 @@
 import { useState, type FormEvent } from 'react';
 import { KeyRound, Zap } from 'lucide-react';
-import { db, admin, type Me } from '../lib/api';
+import { db, admin, isNative, serverUrl, setServerUrl, type Me } from '../lib/api';
 import { useToast } from '../components/ui';
 
 export default function Login() {
   const [username, setU] = useState(''), [password, setP] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState('');
+  const [server, setServer] = useState(serverUrl()), [editServer, setEditServer] = useState(isNative && !serverUrl());
   async function submit(e: FormEvent) {
-    e.preventDefault(); setErr(''); setBusy(true);
+    e.preventDefault(); setErr('');
+    if (editServer) {
+      if (!/^https:\/\/[^\s/]+\.[^\s/]+/.test(server.trim())) return setErr('Enter the server address, e.g. https://meterguard.example.workers.dev');
+      try {
+        const r = await fetch(server.trim().replace(/\/+$/, '') + '/api/health');
+        if (!r.ok || !(await r.json()).ok) throw new Error();
+      } catch { return setErr('Cannot reach MeterGuard at that address. Check it and your internet connection.'); }
+      if (server.trim().replace(/\/+$/, '') !== serverUrl()) { setServerUrl(server); return; }
+      setEditServer(false);
+    }
+    setBusy(true);
     const { error } = await db.auth.signInWithPassword({ email: username.trim().toLowerCase(), password });
     setBusy(false);
     if (error) setErr(error.message === 'Invalid login credentials' ? 'Username or password is incorrect.' : error.message);
@@ -16,11 +27,14 @@ export default function Login() {
       <form className="card grid" style={{ gap: 14 }} onSubmit={submit}>
         <div className="row"><div className="brand" style={{ padding: 0 }}><div className="logo"><Zap size={22} /></div></div>
           <div><h1>MeterGuard</h1><div className="muted small">CP electricity billing verification · Zong Central</div></div></div>
+        {editServer && <label className="f">Server address<small>Given by your administrator (asked once on this phone)</small>
+          <input inputMode="url" autoCapitalize="none" placeholder="https://meterguard.….workers.dev" value={server} onChange={e => setServer(e.target.value)} /></label>}
         <label className="f">Username<input autoFocus autoCapitalize="none" autoComplete="username" value={username} onChange={e => setU(e.target.value)} placeholder="e.g. c1rm, meter, or your user ID" required /></label>
         <label className="f">Password<input type="password" autoComplete="current-password" value={password} onChange={e => setP(e.target.value)} required /></label>
         {err && <div className="err">{err}</div>}
         <button className="btn primary block" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
         <div className="muted small">Every reading is recorded with your name, time and location. Ask your RM or the administrator for an account.</div>
+        {isNative && !editServer && <button type="button" className="btn ghost sm" onClick={() => setEditServer(true)}>Server: {serverUrl() || 'not set'} · change</button>}
       </form>
     </div>
   );

@@ -1,7 +1,20 @@
 import { createClient } from '../../../meterguardClient';
 import type { SiteVerdict, Verdict } from '../../../shared/verdict';
 
-export const db = createClient((import.meta.env.VITE_API_URL as string | undefined) ?? '');
+/** Native (APK) builds load the app from the phone itself, so they need the full server address. */
+export const isNative = typeof window !== 'undefined' && !!(window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.();
+const SERVER_KEY = 'meterguard-server';
+export function serverUrl(): string {
+  try { const saved = localStorage.getItem(SERVER_KEY); if (saved) return saved; } catch { /* private mode */ }
+  return ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/$/, '');
+}
+/** Saves the server address and restarts the app so every request uses it. */
+export function setServerUrl(url: string) {
+  const clean = url.trim().replace(/\/+$/, '');
+  try { clean ? localStorage.setItem(SERVER_KEY, clean) : localStorage.removeItem(SERVER_KEY); } catch { /* ignore */ }
+  location.reload();
+}
+export const db = createClient(serverUrl());
 
 export type Role = 'admin' | 'rm' | 'field' | 'viewer';
 export interface Me { id: string; username: string; name: string; role: Role; regions: string[]; designation: string | null; mobile: string | null; mustChange: boolean }
