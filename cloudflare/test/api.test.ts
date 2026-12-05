@@ -91,7 +91,8 @@ for (let off = 0; ; off += 1000) {
   if (error) { ok('pagination', false, error); break; }
   pages.push(...data); if (data.length < 1000) break;
 }
-ok('range() pagination returns all 2,277 billing rows', pages.length === 2277, pages.length);
+const billingCount = await count(admin2, 'mg_master_billing_consumption');
+ok(`range() pagination returns all ${billingCount} billing rows`, pages.length === billingCount && billingCount! > 2000, [pages.length, billingCount]);
 ok('numbers come back as numbers', typeof pages[0].billed_kwh === 'number');
 const months = new Set(pages.map(x => x.billing_month));
 ok('dates come back as YYYY-MM-DD', [...months].every(m => /^\d{4}-\d{2}-01$/.test(m)), [...months]);
@@ -121,7 +122,7 @@ const c6Site = ((await admin2.from('meter_sites').select('id,site_code').eq('sub
   .find(s => !f6Readings.some(x => x.site_id === s.id))!;
 const c1Site = ((await admin2.from('meter_sites').select('id,site_code').eq('sub_region', 'Central-1').limit(1)).data as any[])[0];
 const base = { peak: 1000, off_peak: 3000, total_register: 4000, photo_path: 'p.jpg', connection_status: 'unknown' };
-const iso = (h: number) => new Date(Date.UTC(2026, 11, 1, 0, 0) + h * 3600_000).toISOString();
+const iso = (h: number) => new Date(Date.now() - (60 - h) * 3600_000).toISOString(); // within the 72-hour field window
 let ins = await f6.from('meter_readings').insert({ ...base, site_id: c6Site.id, reading_at: iso(0) }).select('id,created_by').single();
 const me = (await f6.auth.getUser()).data.user!;
 ok('field user submits reading for own region', !ins.error && ins.data.created_by === me.id, ins.error);
@@ -141,27 +142,68 @@ ok('viewer is read-only', !!vw.error);
 const badStatus = await f6.from('meter_readings').insert({ ...base, connection_status: 'bogus', site_id: c6Site.id, reading_at: iso(30) });
 ok('check constraint enforced', badStatus.error?.code === '23514', badStatus.error);
 
-console.log('\n6. Billing cycle forecast (R0 bill baseline -> R1 -> R2)');
+console.log('\n6. Billing cycle forecast (R0 bill baseline -> R1 -> R2) and analysis API');
 const withReadings = new Set(((await admin2.from('meter_readings').select('site_id')).data as any[]).map(x => x.site_id));
-const site2 = ((await admin2.from('meter_sites').select('id').eq('sub_region', 'Central-6').order('site_code', { ascending: false }).limit(400)).data as any[]).find(x => !withReadings.has(x.id))!;
+const site2 = ((await admin2.from('meter_sites').select('id,site_code').eq('sub_region', 'Central-6').order('site_code', { ascending: false }).limit(400)).data as any[]).find(x => !withReadings.has(x.id))!;
+const H = 3600_000, now0 = Date.now();
+const at = (hoursAgo: number) => new Date(now0 - hoursAgo * H).toISOString();
+const r0 = at(144), next = new Date(now0 + 24 * 24 * H).toISOString();
 const cyc = await f6.from('meter_billing_cycles').insert({
-  site_id: site2.id, billing_month: '2026-11-01', reading_date: '2026-11-25T00:00:00+05:00', issuance_date: '2026-11-28',
-  next_reading_date: '2026-12-25T00:00:00+05:00', baseline_total: 50000, last_billed_kwh: 9000, hq_kwh: 3420,
+  site_id: site2.id, billing_month: new Date(now0).toISOString().slice(0, 8) + '01', reading_date: r0, issuance_date: r0.slice(0, 10),
+  next_reading_date: next, baseline_total: 50000, last_billed_kwh: 9000, hq_kwh: 3420,
 }).select('id,reading_date').single();
-ok('field user creates cycle; +05:00 stored as UTC', !cyc.error && cyc.data.reading_date === '2026-11-24T19:00:00.000Z', cyc);
+ok('field user creates bill baseline (R0)', !cyc.error, cyc.error);
+const pk = await f6.from('meter_billing_cycles').insert({ site_id: site2.id, billing_month: '2026-11-01', reading_date: '2026-11-25T00:00:00+05:00', next_reading_date: '2026-12-25T00:00:00+05:00', baseline_total: 1 }).select('reading_date').single();
+ok('+05:00 times stored as UTC', pk.data?.reading_date === '2026-11-24T19:00:00.000Z', pk);
 const dup = await f6.from('meter_billing_cycles').insert({ site_id: site2.id, billing_month: '2026-11-01', reading_date: '2026-11-25T00:00:00+05:00', next_reading_date: '2026-12-25T00:00:00+05:00', baseline_total: 1 });
 ok('duplicate cycle for site+month refused (23505)', dup.error?.code === '23505', dup.error);
-// R1: 120 h after R0 with 600 kWh; R2: 24 h later with +96 kWh (4 kWh/h)
-const r1 = await f6.from('meter_readings').insert({ ...base, site_id: site2.id, total_register: 50600, reading_at: '2026-11-30T00:00:00+05:00' });
-const r2 = await f6.from('meter_readings').insert({ ...base, peak: 1001, off_peak: 3001, site_id: site2.id, total_register: 50696, reading_at: '2026-12-01T00:00:00+05:00' });
-ok('R1 and R2 readings saved', !r1.error && !r2.error, [r1.error, r2.error]);
-const fc = (await f6.from('meter_cycle_forecast').select('r1_total,r2_total,actual_kwh_per_hour,projected_kwh').eq('site_id', site2.id).eq('high_billing', true).single()).data;
-// projected = (50696-50000) + 4 kWh/h * hours from R2 (1 Dec) to next reading (25 Dec) = 696 + 4*24*24 = 2,999.99.. -> 3000
-ok('R1/R2 picked from field readings', fc?.r1_total === 50600 && fc?.r2_total === 50696, fc);
-ok('hourly consumption = 4.00 kWh/h', Math.abs((fc?.actual_kwh_per_hour ?? 0) - 4) < 1e-9, fc);
-ok('projected monthly bill = 3,000 kWh', Math.abs((fc?.projected_kwh ?? 0) - 3000) < 0.01, fc);
+// 4 kWh/h throughout: R1 50 h ago (94 h after R0), R2 26 h ago.
+const rr1 = await f6.from('meter_readings').insert({ ...base, site_id: site2.id, total_register: 50376, reading_at: at(50) });
+const rr2 = await f6.from('meter_readings').insert({ ...base, peak: 1001, off_peak: 3001, site_id: site2.id, total_register: 50472, reading_at: at(26) });
+ok('R1 and R2 readings saved', !rr1.error && !rr2.error, [rr1.error, rr2.error]);
+const old = await f6.from('meter_readings').insert({ ...base, peak: 1002, off_peak: 3002, site_id: site2.id, total_register: 50500, reading_at: at(100) });
+ok('field users cannot back-date beyond 72 h', /72 hours/.test(old.error?.message ?? ''), old.error);
+const future = await f6.from('meter_readings').insert({ ...base, peak: 1002, off_peak: 3002, site_id: site2.id, total_register: 50500, reading_at: new Date(now0 + 3 * H).toISOString() });
+ok('future reading times refused', /future/.test(future.error?.message ?? ''), future.error);
+const fc = (await f6.from('meter_cycle_forecast').select('r1_total,r2_total,actual_kwh_per_hour,projected_kwh').eq('site_id', site2.id).order('billing_month', { ascending: false }).limit(1).single()).data;
+ok('forecast view picks R1/R2 and 4 kWh/h', fc?.r1_total === 50376 && fc?.r2_total === 50472 && Math.abs((fc?.actual_kwh_per_hour ?? 0) - 4) < 1e-6, fc);
+const det = await f6.http(`/api/analysis/site/${site2.site_code}`);
+const sv = det.data?.site;
+ok('analysis: actual 4.00 kWh/h from R0 to latest', sv && Math.abs(sv.actualPerHour - 4) < 1e-6, sv);
+const expected = 472 + 4 * (Date.parse(next) - Date.parse(at(26))) / H;
+ok('analysis: projected = 472 + 4 × hours to next bill', sv && Math.abs(sv.projectedKwh - expected) < 0.5, [sv?.projectedKwh, expected]);
+ok('analysis: 4 kWh/h is within HQ 3,420 → NORMAL (no RMS)', sv?.verdict === 'NORMAL', sv?.verdict);
+const subm = det.data?.readings?.[0];
+ok('submitter name and designation stamped from the account', subm?.submitter_name === 'field-c6', subm);
+const list6 = await f6.http('/api/analysis/sites');
+ok('analysis list limited to field-c6 scope', Array.isArray(list6.data) && list6.data.every((x: any) => x.sub_region === 'Central-6'), list6.error);
+const c2a = await c2.http(`/api/analysis/site/${site2.site_code}`);
+ok('other region cannot open site analysis', !!c2a.error);
+const trend = await admin2.http('/api/analysis/billing-trend');
+ok('billing trend returns up to 13 months', Array.isArray(trend.data) && trend.data.length > 0 && trend.data.length <= 13, trend);
 const c2fc = await c2.from('meter_cycle_forecast').select('id').eq('site_id', site2.id);
 ok('forecast hidden from other regions', c2fc.data.length === 0);
+
+console.log('\n6b. Criteria revision approval');
+const rq = await f6.from('criteria_revisions').insert({ site_code: site2.site_code, current_kwh: 3420, proposed_kwh: 4300, reason: 'TDD 5G', l1_kw: 2, l2_kw: 2, l3_kw: 1.9, status: 'Approved', approved_kwh: 99999 }).select('*').single();
+ok('field user submits a request; status forced to Pending', !rq.error && rq.data.status === 'Pending' && rq.data.approved_kwh === null && rq.data.requested_by_name === 'field-c6', rq);
+const notAdmin = await c1.http(`/api/criteria/${rq.data?.id}/decide`, { body: { approve: true } });
+ok('only admin can approve', !!notAdmin.error);
+const appr = await admin2.http(`/api/criteria/${rq.data?.id}/decide`, { body: { approve: true, approved_kwh: 4200, note: 'TDD 5G verified' } });
+ok('admin approves at 4,200 kWh', appr.data?.status === 'Approved' && appr.data?.approved_kwh === 4200, appr);
+const lockedRow = (await admin2.from('mg_master_hq_locked_criteria').select('locked_kwh').eq('site_id', site2.site_code).maybeSingle()).data;
+ok('approval locks the new HQ criteria', lockedRow?.locked_kwh === 4200, lockedRow);
+const again = await admin2.http(`/api/criteria/${rq.data?.id}/decide`, { body: { approve: true } });
+ok('a decided request cannot be decided again', !!again.error);
+
+console.log('\n6c. Upsert keeps primary keys');
+const before = (await admin2.from('meter_sites').select('id,site_code').eq('site_code', site2.site_code).single()).data;
+const ups = await admin2.from('meter_sites').upsert([{ site_code: site2.site_code, sub_region: 'Central-6', site_name: 'Renamed' }], { onConflict: 'site_code' });
+const after = (await admin2.from('meter_sites').select('id,site_name').eq('site_code', site2.site_code).single()).data;
+ok('upsert on site_code updates fields but keeps the site uuid', !ups.error && after?.id === before?.id && after?.site_name === 'Renamed', [ups.error, before, after]);
+const newSite = await admin2.from('meter_sites').upsert([{ site_code: 'TEST-C2-1', sub_region: 'Central-2', monitoring_assigned: true }], { onConflict: 'site_code' });
+ok('new Central-2 site added by upload', !newSite.error, newSite.error);
+ok('c2rm now sees the new Central-2 site', (await count(c2, 'meter_sites')) === 1);
 
 console.log('\n7. Evidence storage (R2)');
 const jpeg = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4])], { type: 'image/jpeg' });

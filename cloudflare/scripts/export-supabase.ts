@@ -39,8 +39,8 @@ const out: string[] = ['-- MeterGuard data export from Supabase, ' + new Date().
 const summary: Record<string, number> = {};
 
 for (const [name, t] of Object.entries(TABLES)) {
-  if (t.view) continue;
-  const cols = Object.keys(t.cols);
+  if (t.view || t.newTable) continue;
+  const cols = Object.keys(t.cols).filter(c => !t.newCols?.includes(c));
   const order = name === 'meter_readings' ? 'reading_at, id' : t.pk.join(', ');
   const { rows } = await client.query(`SELECT ${cols.map(c => `"${c}"`).join(', ')} FROM public."${name}" ORDER BY ${order}`);
   summary[name] = rows.length;
@@ -61,7 +61,8 @@ const users = (await client.query(`
 const userSql: string[] = ['DELETE FROM sessions;', 'DELETE FROM user_regions;', 'DELETE FROM app_users;'];
 const accounts: string[] = [];
 const addUser = (id: string, username: string, email: string | null, name: string, role: string, hash: string, mustChange: boolean, active: boolean, regions: string[]) => {
-  userSql.push(`INSERT INTO app_users (id, username, email, full_name, role, password_hash, must_change_password, active) VALUES (${q(id)}, ${q(username)}, ${q(email)}, ${q(name)}, ${q(role)}, ${q(hash)}, ${mustChange ? 1 : 0}, ${active ? 1 : 0});`);
+  const designation = role === 'rm' ? 'RM' : role === 'admin' ? 'Administrator' : null;
+  userSql.push(`INSERT INTO app_users (id, username, email, full_name, designation, role, password_hash, must_change_password, active) VALUES (${q(id)}, ${q(username)}, ${q(email)}, ${q(name)}, ${q(designation)}, ${q(role)}, ${q(hash)}, ${mustChange ? 1 : 0}, ${active ? 1 : 0});`);
   for (const r of regions) userSql.push(`INSERT INTO user_regions (user_id, sub_region) VALUES (${q(id)}, ${q(r)});`);
   accounts.push(`${username.padEnd(10)} ${role.padEnd(6)} ${regions.join(', ') || '(all)'}${active ? '' : '  [inactive]'}`);
 };

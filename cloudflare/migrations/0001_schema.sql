@@ -62,6 +62,10 @@ CREATE TABLE IF NOT EXISTS meter_readings (
   off_peak_photo_path TEXT,
   total_photo_path TEXT,
   cp_theft_observed INTEGER,
+  submitter_designation TEXT,
+  gps_lat REAL,
+  gps_lng REAL,
+  gps_accuracy_m REAL,
   PRIMARY KEY (id),
   CHECK (peak >= 0),
   CHECK (off_peak >= 0),
@@ -387,12 +391,46 @@ CREATE TABLE IF NOT EXISTS meter_billing_cycles (
   CHECK (bill_pdf_page IS NULL OR bill_pdf_page > 0)
 );
 
+CREATE TABLE IF NOT EXISTS criteria_revisions (
+  id TEXT NOT NULL,
+  site_code TEXT NOT NULL,
+  requested_by TEXT NOT NULL,
+  requested_by_name TEXT,
+  requested_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  current_kwh REAL,
+  proposed_kwh REAL NOT NULL,
+  reason TEXT NOT NULL,
+  reason_detail TEXT,
+  l1_kw REAL,
+  l2_kw REAL,
+  l3_kw REAL,
+  rms_kwh_per_hour REAL,
+  battery_ah REAL,
+  charging_coefficient REAL,
+  equipment TEXT,
+  omo_details TEXT,
+  evidence_paths TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'Pending',
+  approved_kwh REAL,
+  decided_by TEXT,
+  decided_by_name TEXT,
+  decided_at TEXT,
+  decision_note TEXT,
+  PRIMARY KEY (id),
+  CHECK (reason IN ('MIMO','TDD 5G','Li-ion battery','Traffic growth','New equipment','Other')),
+  CHECK (status IN ('Pending','Approved','Rejected')),
+  CHECK (proposed_kwh > 0),
+  CHECK (approved_kwh IS NULL OR approved_kwh > 0)
+);
+
 -- ---------- users, sessions, regional access ----------
 CREATE TABLE IF NOT EXISTS app_users (
   id TEXT NOT NULL PRIMARY KEY,
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,       -- e.g. c1rm, admin, field-c6
   email TEXT COLLATE NOCASE,
   full_name TEXT NOT NULL,
+  designation TEXT,                                  -- Security Supervisor, Fueling Supervisor, CO, GTL, QAC Telco, RM, DD, RCTO ...
+  mobile TEXT,
   role TEXT NOT NULL CHECK (role IN ('admin','rm','field','viewer')),
   password_hash TEXT NOT NULL,                       -- pbkdf2$... or bcrypt $2... (migrated, upgraded on first login)
   must_change_password INTEGER NOT NULL DEFAULT 0,
@@ -462,6 +500,9 @@ CREATE INDEX IF NOT EXISTS hq_high_month ON mg_hq_high_billing_2026(bill_month);
 CREATE INDEX IF NOT EXISTS cp_hist_month ON cp_billing_history(billed_month);
 CREATE INDEX IF NOT EXISTS field_visits_site ON mg_field_visits(site_id, visited_at);
 CREATE INDEX IF NOT EXISTS inv_cases_site ON mg_investigation_cases(site_id, created_at);
+CREATE INDEX IF NOT EXISTS cycles_site_month ON meter_billing_cycles(site_id, billing_month);
+CREATE INDEX IF NOT EXISTS criteria_rev_status ON criteria_revisions(status, requested_at);
+CREATE INDEX IF NOT EXISTS readings_creator ON meter_readings(created_by, reading_at);
 
 -- ---------- evidence integrity (same rules as the PostgreSQL triggers) ----------
 CREATE TRIGGER IF NOT EXISTS meter_readings_no_update BEFORE UPDATE ON meter_readings

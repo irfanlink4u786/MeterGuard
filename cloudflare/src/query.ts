@@ -6,7 +6,7 @@ export class ApiError extends Error {
   constructor(public status: number, message: string, public code = 'request_error') { super(message); }
 }
 
-export interface Caller { id: string; role: 'admin' | 'rm' | 'field' | 'viewer'; regions: string[] }
+export interface Caller { id: string; role: 'admin' | 'rm' | 'field' | 'viewer'; regions: string[]; name?: string; mobile?: string | null; designation?: string | null }
 export const isAdmin = (c: Caller) => c.role === 'admin';
 export const allRegions = (c: Caller) => isAdmin(c) || c.regions.includes('*');
 /** 'Central-1' | 'C-1' | 'c1' -> '1'; 'SB' -> 'sb'. Must match regionKey() in scripts/gen-schema.ts. */
@@ -167,6 +167,7 @@ function prepareRow(t: TableDef, name: string, row: Record<string, unknown>, cal
       else if (d === 'uid') out[k] = caller.id;
     }
   }
+  if (forInsert) tableHooks[name]?.(out, caller);
   if (t.own && !isAdmin(caller)) {
     if (forInsert || t.own in out) {
       if (out[t.own] !== undefined && out[t.own] !== caller.id) throw new ApiError(403, `${t.own} must be your own user id`, '42501');
@@ -176,6 +177,25 @@ function prepareRow(t: TableDef, name: string, row: Record<string, unknown>, cal
   if ('updated_at' in t.cols && !forInsert && out.updated_at === undefined) out.updated_at = new Date().toISOString();
   return out;
 }
+
+/** Table-specific rules applied to every inserted row. */
+const tableHooks: Record<string, (row: Record<string, unknown>, c: Caller) => void> = {
+  meter_readings(row, c) {
+    // Accountability: the submitter is the signed-in person unless a shared login supplied names.
+    row.submitter_name ??= c.name ?? null;
+    row.submitter_mobile ??= c.mobile ?? null;
+    row.submitter_designation ??= c.designation ?? null;
+    if (!isAdmin(c) && typeof row.reading_at === 'string') {
+      const t = Date.parse(row.reading_at), now = Date.now();
+      if (t > now + 5 * 60_000) throw new ApiError(400, 'Reading time cannot be in the future', '22007');
+      if (t < now - 72 * 3_600_000) throw new ApiError(400, 'Readings older than 72 hours must be entered by an administrator', '22007');
+    }
+  },
+  criteria_revisions(row, c) {
+    row.requested_by_name ??= c.name ?? null;
+    if (!isAdmin(c)) { row.status = 'Pending'; row.approved_kwh = row.decided_by = row.decided_by_name = row.decided_at = row.decision_note = null; }
+  },
+};
 
 function checkWrite(t: TableDef, name: string, op: Op, caller: Caller) {
   if (t.view) throw new ApiError(405, `${name} is read-only`, '42809');
@@ -203,7 +223,9 @@ export async function runWrite(db: D1Database, name: string, body: QueryBody, ca
       const keys = Object.keys(r);
       let sql = `INSERT INTO ${ident(name)} (${keys.map(ident).join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`;
       if (op === 'upsert') {
-        const upd = keys.filter(k => !conflict.includes(k));
+        // Never rewrite the primary key of an existing row when matching on another unique key (e.g. meter_sites.site_code).
+        const samePk = conflict.length === t.pk.length && conflict.every(c => t.pk.includes(c));
+        const upd = keys.filter(k => !conflict.includes(k) && (samePk || !t.pk.includes(k)) && k !== 'created_at' && k !== 'created_by');
         sql += body.ignoreDuplicates || !upd.length
           ? ` ON CONFLICT (${conflict.map(ident).join(', ')}) DO NOTHING`
           : ` ON CONFLICT (${conflict.map(ident).join(', ')}) DO UPDATE SET ${upd.map(k => `${ident(k)} = excluded.${ident(k)}`).join(', ')}`;

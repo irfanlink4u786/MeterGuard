@@ -25,6 +25,8 @@ export interface TableDef {
   immutable?: boolean;     // rows can never be updated or deleted (evidence)
   view?: boolean;          // read-only SQL view
   hidden?: boolean;        // archive tables: not reachable through the API
+  newCols?: string[];      // columns added on Cloudflare (not present in Supabase; skipped by the export)
+  newTable?: boolean;      // table added on Cloudflare (nothing to export)
 }
 
 const now = 'now';
@@ -40,7 +42,8 @@ export const TABLES: Record<string, TableDef> = {
     cols: { user_id: 'u', site_id: 'u' }, pk: ['user_id', 'site_id'], read: 'admin', write: [],
   },
   meter_readings: {
-    cols: { id: 'u', site_id: 'u', reading_at: 'ts', peak: 'n', off_peak: 'n', photo_path: 't', connection_status: 't', notes: 't', created_by: 'u', created_at: 'ts', supervisor_name: 't', submitter_name: 't', submitter_mobile: 't', total_register: 'n', peak_photo_path: 't', off_peak_photo_path: 't', total_photo_path: 't', cp_theft_observed: 'b' },
+    cols: { id: 'u', site_id: 'u', reading_at: 'ts', peak: 'n', off_peak: 'n', photo_path: 't', connection_status: 't', notes: 't', created_by: 'u', created_at: 'ts', supervisor_name: 't', submitter_name: 't', submitter_mobile: 't', total_register: 'n', peak_photo_path: 't', off_peak_photo_path: 't', total_photo_path: 't', cp_theft_observed: 'b', submitter_designation: 't', gps_lat: 'n', gps_lng: 'n', gps_accuracy_m: 'n' },
+    newCols: ['submitter_designation', 'gps_lat', 'gps_lng', 'gps_accuracy_m'],
     pk: ['id'], notNull: ['site_id', 'reading_at', 'peak', 'off_peak', 'photo_path', 'connection_status', 'created_by', 'created_at'],
     defaults: { id: 'uuid', created_at: now, created_by: 'uid' },
     scope: { col: 'site_id', kind: 'siteUuid' }, read: 'all', write: ['insert'], own: 'created_by', immutable: true,
@@ -134,7 +137,13 @@ export const TABLES: Record<string, TableDef> = {
     cols: { id: 'u', site_id: 'u', billing_month: 'd', reading_date: 'ts', issuance_date: 'd', next_reading_date: 'ts', next_date_estimated: 'b', baseline_total: 'n', multiplier: 'n', last_billed_kwh: 'n', hq_kwh: 'n', rms_kwh: 'n', high_billing: 'b', created_at: 'ts', consumer_id: 't', baseline_peak: 'n', baseline_offpeak: 'n', bill_pdf_path: 't', bill_pdf_page: 'i' },
     pk: ['id'], unique: [['site_id', 'billing_month']], notNull: ['site_id', 'billing_month', 'next_date_estimated', 'multiplier', 'high_billing', 'created_at'],
     defaults: { id: 'uuid', created_at: now, next_date_estimated: true, multiplier: 1, high_billing: true },
-    scope: { col: 'site_id', kind: 'siteUuid' }, read: 'all', write: ['insert', 'update'],
+    scope: { col: 'site_id', kind: 'siteUuid' }, read: 'all', write: ['insert', 'update', 'upsert'],
+  },
+  criteria_revisions: {
+    cols: { id: 'u', site_code: 't', requested_by: 'u', requested_by_name: 't', requested_at: 'ts', current_kwh: 'n', proposed_kwh: 'n', reason: 't', reason_detail: 't', l1_kw: 'n', l2_kw: 'n', l3_kw: 'n', rms_kwh_per_hour: 'n', battery_ah: 'n', charging_coefficient: 'n', equipment: 't', omo_details: 't', evidence_paths: 'j', status: 't', approved_kwh: 'n', decided_by: 'u', decided_by_name: 't', decided_at: 'ts', decision_note: 't' },
+    pk: ['id'], notNull: ['site_code', 'requested_by', 'requested_at', 'proposed_kwh', 'reason', 'status', 'evidence_paths'],
+    defaults: { id: 'uuid', requested_at: now, requested_by: 'uid', status: 'Pending', evidence_paths: '[]' },
+    scope: { col: 'site_code', kind: 'siteCode' }, read: 'all', write: ['insert'], own: 'requested_by', newTable: true,
   },
   // ---- read-only views ----
   meter_cycle_forecast: {

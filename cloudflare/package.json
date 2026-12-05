@@ -7,11 +7,11 @@
   },
   "scripts": {
     "schema": "node --experimental-strip-types scripts/gen-schema.ts",
-    "build:web": "npm --prefix .. run build:cloudflare",
+    "build:web": "npm --prefix ../app ci && npm --prefix ../app run build",
     "dev": "npm run build:web && wrangler dev",
     "deploy": "npm run build:web && wrangler d1 migrations apply meterguard --remote && wrangler deploy",
     "typecheck": "tsc -p .",
-    "test": "node --experimental-transform-types test/api.test.ts",
+    "test": "node --experimental-strip-types test/verdict.test.ts && node --experimental-transform-types test/api.test.ts",
     "export": "node --experimental-strip-types scripts/export-supabase.ts",
     "copy-files": "node --experimental-strip-types scripts/copy-files.ts"
   },

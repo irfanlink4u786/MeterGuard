@@ -23,6 +23,7 @@ const CHECKS: Record<string, string[]> = {
     "status IN ('Open','Under Investigation','Corrective Action','Weekly Monitoring','Resolved - Pending Bill','Closed - Bill Verified')",
     "status <> 'Closed - Bill Verified' OR (consumption_normalized = 1 AND bill_settled = 1 AND length(trim(bill_settlement_reference)) > 0 AND length(trim(evidence_reference)) > 0)",
   ],
+  criteria_revisions: ["reason IN ('MIMO','TDD 5G','Li-ion battery','Traffic growth','New equipment','Other')", "status IN ('Pending','Approved','Rejected')", 'proposed_kwh > 0', 'approved_kwh IS NULL OR approved_kwh > 0'],
   meter_billing_cycles: [
     "substr(billing_month, 9, 2) = '01'", 'baseline_total IS NULL OR baseline_total >= 0', 'multiplier > 0',
     'last_billed_kwh IS NULL OR last_billed_kwh >= 0', 'hq_kwh IS NULL OR hq_kwh >= 0', 'rms_kwh IS NULL OR rms_kwh >= 0',
@@ -63,6 +64,8 @@ CREATE TABLE IF NOT EXISTS app_users (
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,       -- e.g. c1rm, admin, field-c6
   email TEXT COLLATE NOCASE,
   full_name TEXT NOT NULL,
+  designation TEXT,                                  -- Security Supervisor, Fueling Supervisor, CO, GTL, QAC Telco, RM, DD, RCTO ...
+  mobile TEXT,
   role TEXT NOT NULL CHECK (role IN ('admin','rm','field','viewer')),
   password_hash TEXT NOT NULL,                       -- pbkdf2$... or bcrypt $2... (migrated, upgraded on first login)
   must_change_password INTEGER NOT NULL DEFAULT 0,
@@ -132,6 +135,9 @@ CREATE INDEX IF NOT EXISTS hq_high_month ON mg_hq_high_billing_2026(bill_month);
 CREATE INDEX IF NOT EXISTS cp_hist_month ON cp_billing_history(billed_month);
 CREATE INDEX IF NOT EXISTS field_visits_site ON mg_field_visits(site_id, visited_at);
 CREATE INDEX IF NOT EXISTS inv_cases_site ON mg_investigation_cases(site_id, created_at);
+CREATE INDEX IF NOT EXISTS cycles_site_month ON meter_billing_cycles(site_id, billing_month);
+CREATE INDEX IF NOT EXISTS criteria_rev_status ON criteria_revisions(status, requested_at);
+CREATE INDEX IF NOT EXISTS readings_creator ON meter_readings(created_by, reading_at);
 
 -- ---------- evidence integrity (same rules as the PostgreSQL triggers) ----------
 CREATE TRIGGER IF NOT EXISTS meter_readings_no_update BEFORE UPDATE ON meter_readings

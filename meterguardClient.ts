@@ -225,6 +225,11 @@ export function createClient(apiBase = '') {
       },
     },
     auth,
+    /** Calls a MeterGuard API endpoint directly (analysis, criteria decisions). Returns { data, error }. */
+    async http<T = any>(path: string, init: { method?: string; body?: unknown } = {}): Promise<{ data: T | null; error: MgError | null }> {
+      const { status, body } = await api.request(path, { method: init.method ?? (init.body === undefined ? 'GET' : 'POST'), body: init.body === undefined ? undefined : JSON.stringify(init.body) });
+      return status >= 200 && status < 300 ? { data: (body?.data ?? body) as T, error: null } : { data: null, error: toError(body, status) };
+    },
   };
 }
 

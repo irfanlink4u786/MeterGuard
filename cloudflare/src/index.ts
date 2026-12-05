@@ -17,6 +17,7 @@
 import { hashPassword, verifyPassword, signJwt, verifyJwt, randomToken, sha256, hmac, hmacVerify } from './auth';
 import { ApiError, runSelect, runWrite, dbError, isAdmin, allRegions, regionKeys, type Caller, type QueryBody } from './query';
 import { BUCKETS } from './tables';
+import { siteAnalysis, siteDetail, decideRevision, billingTrend } from './analysis';
 
 export interface Env {
   DB: D1Database;
@@ -30,7 +31,7 @@ export interface Env {
 }
 
 type Role = Caller['role'];
-interface UserRow { id: string; username: string; email: string | null; full_name: string; role: Role; password_hash: string; must_change_password: number; active: number; failed_logins: number; locked_until: string | null }
+interface UserRow { id: string; username: string; email: string | null; full_name: string; designation: string | null; mobile: string | null; role: Role; password_hash: string; must_change_password: number; active: number; failed_logins: number; locked_until: string | null }
 
 const RM_ACCOUNTS: Record<string, { name: string; regions: string[] }> = {
   c1rm: { name: 'Ahmad Manzur', regions: ['Central-1', 'Central-6'] },
@@ -66,7 +67,7 @@ async function loadCaller(env: Env, userId: string): Promise<{ user: UserRow; ca
   ]);
   const user = (u.results as unknown as UserRow[])[0];
   if (!user) return null;
-  return { user, caller: { id: user.id, role: user.role, regions: (r.results as { sub_region: string }[]).map(x => x.sub_region) } };
+  return { user, caller: { id: user.id, role: user.role, name: user.full_name, mobile: user.mobile, designation: user.designation, regions: (r.results as { sub_region: string }[]).map(x => x.sub_region) } };
 }
 
 async function authenticate(req: Request, env: Env) {
@@ -84,7 +85,7 @@ function publicUser(u: UserRow, regions: string[]) {
   return {
     id: u.id, email: u.email ?? `${u.username}@meterguard.invalid`, username: u.username, aud: 'authenticated', role: 'authenticated',
     app_metadata: { mg_role: u.role, must_change_password: u.must_change_password === 1, regions, provider: 'meterguard' },
-    user_metadata: { full_name: u.full_name },
+    user_metadata: { full_name: u.full_name, designation: u.designation, mobile: u.mobile },
   };
 }
 
@@ -164,11 +165,11 @@ async function changePassword(req: Request, env: Env) {
 }
 
 // ---------------- user administration ----------------
-async function upsertUser(env: Env, u: { username: string; full_name: string; role: Role; regions: string[]; password: string; email?: string | null }) {
+async function upsertUser(env: Env, u: { username: string; full_name: string; role: Role; regions: string[]; password: string; email?: string | null; designation?: string | null; mobile?: string | null }) {
   const id = crypto.randomUUID();
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO app_users (id, username, email, full_name, role, password_hash, must_change_password) VALUES (?, ?, ?, ?, ?, ?, 1)')
-      .bind(id, u.username, u.email ?? null, u.full_name, u.role, await hashPassword(u.password)),
+    env.DB.prepare('INSERT INTO app_users (id, username, email, full_name, designation, mobile, role, password_hash, must_change_password) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)')
+      .bind(id, u.username, u.email ?? null, u.full_name, u.designation ?? null, u.mobile ?? null, u.role, await hashPassword(u.password)),
     ...u.regions.map(r => env.DB.prepare('INSERT INTO user_regions (user_id, sub_region) VALUES (?, ?)').bind(id, r)),
   ]);
   return id;
@@ -185,7 +186,7 @@ async function management(req: Request, env: Env) {
     return json({ success: true });
   }
   if (!isAdmin(caller)) throw new ApiError(403, 'Administrator required');
-  const all = (await env.DB.prepare("SELECT u.id, u.username, u.full_name, u.role, u.active, u.must_change_password, u.last_login_at, (SELECT group_concat(sub_region, ', ') FROM user_regions r WHERE r.user_id = u.id) AS regions FROM app_users u ORDER BY u.role, u.username").all<Record<string, unknown>>()).results;
+  const all = (await env.DB.prepare("SELECT u.id, u.username, u.full_name, u.designation, u.mobile, u.role, u.active, u.must_change_password, u.last_login_at, (SELECT group_concat(sub_region, ', ') FROM user_regions r WHERE r.user_id = u.id) AS regions FROM app_users u ORDER BY u.role, u.username").all<Record<string, unknown>>()).results;
   const find = (n: string) => all.find(x => x.username === n.toLowerCase());
 
   switch (action) {
@@ -197,7 +198,7 @@ async function management(req: Request, env: Env) {
       const password = validatePassword(b.password), results = [];
       for (const [username, m] of Object.entries(RM_ACCOUNTS)) {
         if (find(username)) { results.push({ username, status: 'already exists; unchanged' }); continue; }
-        await upsertUser(env, { username, full_name: m.name, role: 'rm', regions: m.regions, password, email: `${username}@meterguard.invalid` });
+        await upsertUser(env, { username, full_name: m.name, role: 'rm', regions: m.regions, password, email: `${username}@meterguard.invalid`, designation: 'RM' });
         results.push({ username, status: 'created; password change required at first login' });
       }
       await audit(env, user.id, 'create_rm_users', undefined, results);
@@ -211,7 +212,7 @@ async function management(req: Request, env: Env) {
       if (!['admin', 'rm', 'field', 'viewer'].includes(role)) throw new ApiError(400, 'Invalid role');
       const regions = Array.isArray(b.regions) ? b.regions.map(String) : [];
       if (role !== 'admin' && !regions.length) throw new ApiError(400, "Assign at least one sub-region (or '*' for all)");
-      const id = await upsertUser(env, { username, full_name: String(b.full_name ?? username), role, regions, password: validatePassword(b.password) });
+      const id = await upsertUser(env, { username, full_name: String(b.full_name ?? username), role, regions, password: validatePassword(b.password), designation: b.designation ? String(b.designation) : null, mobile: b.mobile ? String(b.mobile) : null });
       await audit(env, user.id, 'create_user', username, { role, regions });
       return json({ results: [{ username, id, status: 'created; password change required at first login' }] });
     }
@@ -235,6 +236,17 @@ async function management(req: Request, env: Env) {
       ]);
       await audit(env, user.id, 'set_active', String(target.username), { active: !!b.active });
       return json({ results: [{ username: target.username, status: b.active ? 'active' : 'deactivated' }] });
+    }
+    case 'update-user': {
+      const target = find(String(b.username ?? ''));
+      if (!target) throw new ApiError(404, 'Account not found');
+      const role = b.role === undefined ? target.role : String(b.role);
+      if (!['admin', 'rm', 'field', 'viewer'].includes(String(role))) throw new ApiError(400, 'Invalid role');
+      if (target.id === user.id && role !== 'admin') throw new ApiError(400, 'You cannot remove your own administrator role');
+      await env.DB.prepare("UPDATE app_users SET full_name = coalesce(?, full_name), designation = ?, mobile = ?, role = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
+        .bind(b.full_name ? String(b.full_name) : null, b.designation === undefined ? target.designation ?? null : (b.designation ? String(b.designation) : null), b.mobile === undefined ? target.mobile ?? null : (b.mobile ? String(b.mobile) : null), role, target.id).run();
+      await audit(env, user.id, 'update_user', String(target.username), { role, designation: b.designation, mobile: b.mobile });
+      return json({ results: [{ username: target.username, status: 'updated' }] });
     }
     case 'set-regions': {
       const target = find(String(b.username ?? ''));
@@ -368,6 +380,22 @@ async function handle(req: Request, env: Env): Promise<Response> {
     else if (p === '/api/auth/password' && req.method === 'POST') res = await changePassword(req, env);
     else if (p === '/api/functions/meter-rm-management' && req.method === 'POST') res = await management(req, env);
     else if (p === '/api/setup/bootstrap' && req.method === 'POST') res = await bootstrap(req, env);
+    else if (p === '/api/analysis/sites' && req.method === 'GET') {
+      const { caller } = await authenticate(req, env);
+      res = json({ data: await siteAnalysis(env.DB, caller), generated_at: new Date().toISOString() });
+    }
+    else if (p === '/api/analysis/billing-trend' && req.method === 'GET') {
+      const { caller } = await authenticate(req, env);
+      res = json({ data: await billingTrend(env.DB, caller) });
+    }
+    else if (p.startsWith('/api/analysis/site/') && req.method === 'GET') {
+      const { caller } = await authenticate(req, env);
+      res = json({ data: await siteDetail(env.DB, caller, decodeURIComponent(p.slice('/api/analysis/site/'.length))) });
+    }
+    else if (/^\/api\/criteria\/[^/]+\/decide$/.test(p) && req.method === 'POST') {
+      const { caller } = await authenticate(req, env);
+      res = json({ data: await decideRevision(env.DB, caller, p.split('/')[3], await body(req)) });
+    }
     else if (p.startsWith('/api/rest/') && req.method === 'POST') {
       const name = decodeURIComponent(p.slice('/api/rest/'.length));
       const { caller } = await authenticate(req, env);
