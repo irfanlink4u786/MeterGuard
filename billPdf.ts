@@ -15,6 +15,9 @@ export type BillFields = {
   reference: string | null;     // consumer reference number
   found: string[];              // what was read, for the on-screen note
   hasText: boolean;
+  verified: boolean;            // present - previous x MF matches the units printed on the bill
+  note: string | null;          // meter replaced, a value rebuilt from units, ...
+  estimated: boolean;           // present = previous but units were billed: the meter was not read
 };
 
 type Item = { str: string; x0: number; x1: number; y: number; page: number };
@@ -22,29 +25,37 @@ type Line = { page: number; y: number; items: Item[]; text: string; starts: numb
 
 const MONTHS: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
 const NUM = /^\d{1,3}(?:,\d{3})+(?:\.\d+)?$|^\d+(?:\.\d+)?$/;
-const DATE_RE = /\b(\d{4})-(\d{1,2})-(\d{1,2})\b|\b(\d{1,2})[\s\-\/.]{0,3}([A-Za-z]{3,4}|\d{1,2})[\s\-\/.,']{0,3}(\d{4}|\d{2})\b/;
+const DATE_RE = /\b(\d{4})-(\d{1,2})-(\d{1,2})\b|\b(\d{1,2})[\s\-\/.]{0,3}([A-Za-z]{3,4})[\s\-\/.,']{0,3}(\d{4}|\d{2})\b|\b(\d{1,2})[\-\/.](\d{1,2})[\-\/.](\d{4}|\d{2})\b/;
 const MONTH_RE = /\b([A-Za-z]{3,4})[\s\-\/.,']{0,3}(\d{4}|\d{2})\b|\b(\d{1,2})[\/\-](\d{4})\b/;
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const year = (y: string) => (y.length === 2 ? 2000 + Number(y) : Number(y));
 const num = (s: string) => Number(s.replace(/,/g, ''));
 
-export function parseDate(s: string): string | null {
-  const m = s.match(DATE_RE);
+/** OCR often reads the letter O as zero and runs the day into the month: "310CT 26" -> "31 OCT 26". */
+const MONTH_FIX: Record<string, string> = { '0': 'O', '1': 'I', '5': 'S', '8': 'B', '6': 'G', '4': 'A' };
+export function fixOcrDate(s: string): string {
+  return s.replace(/\b(\d{1,2})?([A-Z0-9]{3,4})(?=[\s\-\/.,']*\d{2,4}\b)/gi, (all, d: string | undefined, mon: string) => {
+    if (/^\d+$/.test(mon)) return all;
+    const fixed = mon.toUpperCase().replace(/[0-9]/g, c => MONTH_FIX[c] ?? c);
+    return fixed.toLowerCase() in MONTHS ? (d ? d + ' ' : '') + fixed : all;
+  });
+}
+
+export function parseDate(raw: string): string | null {
+  const m = fixOcrDate(raw).match(DATE_RE);
   if (!m) return null;
   let d: number, mo: number, y: number;
   if (m[1]) { y = Number(m[1]); mo = Number(m[2]); d = Number(m[3]); }
-  else {
-    d = Number(m[4]); y = year(m[6]);
-    mo = /^\d+$/.test(m[5]) ? Number(m[5]) : MONTHS[m[5].toLowerCase()] ?? 0;
-  }
-  if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && y >= 2000 && y <= 2100)) return null;
+  else if (m[4]) { d = Number(m[4]); y = year(m[6]); mo = MONTHS[m[5].toLowerCase()] ?? 0; }
+  else { d = Number(m[7]); mo = Number(m[8]); y = year(m[9]); }
+  if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && y >= new Date().getFullYear() - 2 && y <= new Date().getFullYear() + 1)) return null;
   const iso = `${y}-${pad(mo)}-${pad(d)}`;
   return new Date(iso + 'T00:00:00Z').toISOString().slice(0, 10) === iso ? iso : null;
 }
 
-export function parseMonth(s: string): string | null {
-  const m = s.match(MONTH_RE);
+export function parseMonth(raw: string): string | null {
+  const m = fixOcrDate(raw).replace(/\b([A-Z0-9]{3})(?=\s*\d{2}\b)/gi, x => fixOcrDate(x + ' 26').slice(0, -3)).match(MONTH_RE);
   if (!m) return null;
   if (m[3]) { const mo = Number(m[3]); return mo >= 1 && mo <= 12 ? `${m[4]}-${pad(mo)}` : null; }
   const mo = MONTHS[m[1].toLowerCase()];
@@ -83,12 +94,13 @@ function valueNear(lines: Line[], label: RegExp, value: RegExp, depth = 4): { te
   for (let i = 0; i < lines.length; i++) {
     const s = span(lines[i], label);
     if (!s) continue;
-    const after = lines[i].text.slice(s.end).replace(/^[\s:.\-]+/, '');
+    const fix = value === DATE_RE ? fixOcrDate : (t: string) => t;
+    const after = fix(lines[i].text.slice(s.end).replace(/^[\s:.\-]+/, ''));
     const same = after.match(value);
     if (same && same.index === 0) return { text: after, match: same };
     const width = s.x1 - s.x0, pad = Math.max(12, width * 0.35);
     for (let j = i + 1; j < lines.length && j <= i + depth && lines[j].page === lines[i].page; j++) {
-      const cell = lines[j].items.filter(it => it.x1 >= s.x0 - pad && it.x0 <= s.x1 + pad).map(it => it.str).join(' ').trim();
+      const cell = fix(lines[j].items.filter(it => it.x1 >= s.x0 - pad && it.x0 <= s.x1 + pad).map(it => it.str).join(' ').trim());
       const m = cell.match(value);
       if (m) return { text: cell, match: m };
     }
@@ -106,32 +118,142 @@ function numberInColumn(line: Line, x0: number, x1: number): number | null {
   return null;
 }
 
+const center = (it: Item) => (it.x0 + it.x1) / 2;
+const numOf = (s: string) => { const t = s.replace(/[^\d.,]/g, '').replace(/[.,]+$/, ''); return NUM.test(t) ? num(t) : null; };
+
+/**
+ * GEPCO / PITC "METER INFO" table: METER | TYPE | PREVIOUS | PRESENT | MF | UNITS.
+ * The KWH row of a time-of-use meter has two stacked values per column: off-peak (O) on top, peak (P) below,
+ * and UNITS reads "(O) 4454 (P) 934". In a meter-replacement month there are four rows: old and new meter
+ * off-peak, then old and new meter peak; the new meter (previous reading 0) is the one the team reads next.
+ * Each result is checked: (present - previous) x MF must add up to the units printed on the bill.
+ */
+type Table = { offPeak: number | null; peak: number | null; total: number | null; mf: number | null; units: number | null; verified: boolean; note: string | null; estimated: boolean };
+function parseMeterTable(items: Item[]): Table | null {
+  const pres = items.find(i => /^PRESENT$/i.test(i.str.trim()));
+  if (!pres) return null;
+  const head = items.filter(i => Math.abs(i.y - pres.y) <= 4);
+  const prev = head.find(i => /^PREVIOUS$/i.test(i.str.trim()));
+  const mfH = head.find(i => /^MF$/i.test(i.str.trim()));
+  const unitsH = head.find(i => /^UNITS$/i.test(i.str.trim()));
+  const kwh = items.find(i => /^KWH$/i.test(i.str.trim()) && i.y < pres.y && pres.y - i.y < 40);
+  if (!prev || !kwh) return null;
+  const kvarh = items.find(i => /^KVARH$/i.test(i.str.trim()) && i.y < kwh.y && kwh.y - i.y < 40);
+  const bottom = kvarh ? kvarh.y + (kwh.y - kvarh.y) / 2 - 1 : kwh.y - 12;
+  const inBlock = (i: Item) => i.y < pres.y - 2 && i.y > bottom;
+  const colEnd = (h: Item, next?: Item) => (next ? next.x0 - 2 : h.x1 + 40);
+  const column = (h: Item, next?: Item) => items.filter(i => inBlock(i) && !/[()]/.test(i.str) && center(i) >= h.x0 - 12 && center(i) <= colEnd(h, next))
+    .map(i => ({ y: i.y, v: numOf(i.str) })).filter((r): r is { y: number; v: number } => r.v != null).sort((a, b) => b.y - a.y);
+  const prevVals = column(prev, pres), presVals = column(pres, mfH);
+  if (!presVals.length) return null;
+  const mf = mfH ? column(mfH, unitsH).map(r => r.v).find(v => v > 0) ?? null : null;
+  let uO: number | null = null, uP: number | null = null;
+  if (unitsH) {
+    const cell = items.filter(i => inBlock(i) && i.x0 >= unitsH.x0 - 25).sort((a, b) => a.x0 - b.x0).map(i => i.str).join(' ');
+    const m = cell.match(/\(?\s*[O0Q]\s*\)?\s*([\d,]+)\D*?\(?\s*P\s*\)?\s*([\d,]+)/i);
+    if (m) { uO = num(m[1]); uP = num(m[2]); }
+  }
+  const close = (a: number, b: number) => Math.abs(a - b) <= Math.max(2, b * 0.002);
+  let mfFound = mf;
+  if (mfFound == null && presVals.length === 2 && prevVals.length === 2 && uO != null && uP != null) {
+    const dO = presVals[0].v - prevVals[0].v, dP = presVals[1].v - prevVals[1].v;
+    for (const f of [1, 2, 2.5, 4, 5, 8, 10, 12, 15, 16, 20, 24, 25, 30, 40, 50, 60, 80, 100, 120, 150, 160, 200, 240, 300, 400, 500, 600, 800, 1000])
+      if (dO > 0 && dP > 0 && close(dO * f, uO) && close(dP * f, uP)) { mfFound = f; break; }
+  }
+  const k = mfFound ?? 1;
+  const units = uO != null && uP != null ? uO + uP : null;
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  const out = (o: number, p: number, verified: boolean, note: string | null, estimated = false): Table => ({ offPeak: o, peak: p, total: r2(o + p), mf: mfFound, units, verified, note, estimated });
+
+  // Meter replaced this month: old O, new O, old P, new P.
+  if (presVals.length === 4) {
+    const P = presVals.map(r => r.v);
+    // Previous column: match each present row to the previous value on the same line; a missing one is a 0 (new meter).
+    const Q = [0, 0, 0, 0], used = new Set<number>();
+    const pairs = presVals.flatMap((r, i) => prevVals.map((q, j) => ({ i, j, d: Math.abs(q.y - r.y) }))).filter(x => x.d <= 3).sort((a, b) => a.d - b.d);
+    const done = new Set<number>();
+    for (const x of pairs) if (!done.has(x.i) && !used.has(x.j)) { Q[x.i] = prevVals[x.j].v; done.add(x.i); used.add(x.j); }
+    const verified = uO != null && uP != null && close((P[0] - Q[0] + P[1] - Q[1]) * k, uO) && close((P[2] - Q[2] + P[3] - Q[3]) * k, uP);
+    const nw = Q[1] === 0 && Q[3] === 0 ? 1 : Q[0] === 0 && Q[2] === 0 ? 0 : 1;
+    return out(P[nw], P[2 + nw], verified, `Meter replaced this month. Starting reading is the new meter's (off-peak ${P[nw]}, peak ${P[2 + nw]}); old meter's final readings were ${P[1 - nw]} / ${P[3 - nw]}.`);
+  }
+  if (presVals.length >= 2) {
+    const [o, p] = presVals;
+    if (prevVals.length >= 2 && o.v === prevVals[0].v && p.v === prevVals[1].v && (units ?? 0) > 0)
+      return out(o.v, p.v, false, `Meter not read: present readings equal last month's, yet ${units} units were billed (estimated / average billing). The register reading is last month's; raise with the DISCO.`, true);
+    const verified = prevVals.length >= 2 && uO != null && uP != null && close((o.v - prevVals[0].v) * k, uO) && close((p.v - prevVals[1].v) * k, uP);
+    return out(o.v, p.v, verified, verified || uO == null ? null : 'Readings do not match the units on the bill. Check them on the PDF.');
+  }
+  // One present value read but the bill shows two registers: rebuild the missing one from previous + units / MF.
+  if (prevVals.length >= 2 && uO != null && uP != null) {
+    const one = presVals[0];
+    const isPeak = Math.abs(one.y - prevVals[1].y) < Math.abs(one.y - prevVals[0].y);
+    const o = isPeak ? r2(prevVals[0].v + uO / k) : one.v, p = isPeak ? one.v : r2(prevVals[1].v + uP / k);
+    const okRead = isPeak ? close((p - prevVals[1].v) * k, uP) : close((o - prevVals[0].v) * k, uO);
+    return out(o, p, false, okRead ? `The ${isPeak ? 'off-peak' : 'peak'} present reading was not legible and was calculated as previous + units. Check it on the bill.` : 'Readings do not match the units on the bill. Check them on the PDF.');
+  }
+  const total = presVals[0].v;
+  const verified = prevVals.length >= 1 && uO != null && uP == null && close((total - prevVals[0].v) * k, uO);
+  return { offPeak: null, peak: null, total, mf: mfFound, units: uO, verified, note: null, estimated: false };
+}
+
 export function parseBillItems(items: Item[]): BillFields {
   const lines = toLines(items.filter(i => i.str.trim()));
   const all = lines.map(l => l.text).join('\n');
-  const out: BillFields = { readingDate: null, issueDate: null, billMonth: null, total: null, peak: null, offPeak: null, mf: null, units: null, reference: null, found: [], hasText: all.replace(/\s/g, '').length > 40 };
+  const out: BillFields = { readingDate: null, issueDate: null, billMonth: null, total: null, peak: null, offPeak: null, mf: null, units: null, reference: null, found: [], hasText: all.replace(/\s/g, '').length > 40, verified: false, note: null, estimated: false };
   if (!out.hasText) return out;
 
-  const rd = valueNear(lines, /(?:METER\s+)?READ(?:ING)?\s*\.?\s*DATE|RDG\.?\s*DATE/i, DATE_RE);
-  if (rd) out.readingDate = parseDate(rd.match[0]);
-  const issue = valueNear(lines, /ISSU(?:E|ANCE)\s*DATE/i, DATE_RE);
-  if (issue) out.issueDate = parseDate(issue.match[0]);
   const bm = valueNear(lines, /BILL(?:ING)?\s*MONTH/i, MONTH_RE);
   if (bm) out.billMonth = parseMonth(bm.match[0]);
+  const issue = valueNear(lines, /ISSU(?:E|ANCE)\s*DATE/i, DATE_RE);
+  if (issue) out.issueDate = parseDate(issue.match[0]);
+  // A reading date is only accepted if it fits the bill: from the start of the bill month (less 10 days) to the issue date.
+  const plausible = (d: string | null) => {
+    if (!d) return false;
+    if (out.issueDate && (d > out.issueDate || Date.parse(out.issueDate) - Date.parse(d) > 45 * 864e5)) return false;
+    if (out.billMonth) { const from = Date.parse(out.billMonth + '-01') - 10 * 864e5, to = Date.parse(out.billMonth + '-01') + 62 * 864e5; const t = Date.parse(d); if (t < from || t > to) return false; }
+    return d <= new Date().toISOString().slice(0, 10);
+  };
+  const datesIn = (l: Line) => [...fixOcrDate(l.text).matchAll(new RegExp(DATE_RE.source, 'g'))].map(m => parseDate(m[0])).filter((d): d is string => !!d);
+  const rd = valueNear(lines, /(?:METER\s+)?READ(?:ING)?\s*\.?\s*DATE|RDG\.?\s*DATE/i, DATE_RE);
+  if (rd && plausible(parseDate(rd.match[0]))) out.readingDate = parseDate(rd.match[0]);
+  // Header word READING not legible: the reading date is the date printed just left of the issue date (BILL MONTH | READING DATE | ISSUE DATE).
+  if (!out.readingDate && out.issueDate) {
+    for (const l of lines) {
+      const ds = datesIn(l), at = ds.indexOf(out.issueDate);
+      if (at > 0 && plausible(ds[at - 1])) { out.readingDate = ds[at - 1]; break; }
+    }
+  }
+  // Still missing: a row of three or more dates in increasing order is READING | ISSUE | DUE.
+  if (!out.readingDate) {
+    for (const l of lines) {
+      const ds = datesIn(l);
+      if (ds.length >= 3 && ds.every((d, i) => i === 0 || ds[i - 1] <= d)) { out.issueDate ??= ds[1]; if (plausible(ds[0])) { out.readingDate = ds[0]; break; } }
+    }
+  }
 
   const mf = valueNear(lines, /\bM\.?\s?F\.?\b|MULT(?:IPLY(?:ING)?)?\.?\s*FACTOR/i, /\d+(?:\.\d+)?/);
-  if (mf) { const v = Number(mf.match[0]); if (v > 0 && v <= 10000) out.mf = v; }
+  if (mf) { const v = Number(mf.match[0]); if (v > 0 && v <= 1000) out.mf = v; }
   const units = valueNear(lines, /UNITS\s*CONSUMED|TOTAL\s*UNITS|BILLED\s*UNITS|UNITS\s*BILLED/i, /\d{1,3}(?:,\d{3})+|\d+/);
   if (units) out.units = num(units.match[0]);
   const ref = all.match(/\b(\d{2})\s*(\d{5})\s*(\d{7})\s*([A-Z])?\b/);
   if (ref) out.reference = [ref[1], ref[2], ref[3], ref[4]].filter(Boolean).join(' ');
 
+  const table = parseMeterTable(items.filter(i => i.str.trim()));
+  if (table) {
+    out.offPeak = table.offPeak; out.peak = table.peak; out.total = table.total; out.verified = table.verified; out.note = table.note; out.estimated = table.estimated;
+    if (table.mf != null) out.mf = table.mf;
+    if (table.units != null) out.units = table.units;
+    if (table.peak != null) out.found.push('total = peak + off-peak');
+  }
   // Present readings: find the PRESENT column, then read the peak / off-peak / total rows under it.
-  for (let i = 0; i < lines.length && out.total == null && out.peak == null; i++) {
+  for (let i = 0; !table && i < lines.length && out.total == null && out.peak == null; i++) {
     const s = span(lines[i], /PRES(?:ENT|\.)?(?:\s*READ(?:ING)?)?|CURRENT\s*READ(?:ING)?/i);
     if (!s) continue;
     for (let j = i + 1; j < lines.length && j <= i + 8 && lines[j].page === lines[i].page; j++) {
       const t = lines[j].text;
+      const md = lines[j].items.some(it => /^M\.?D\.?$/i.test(it.str.trim()) && it.x1 >= s.x0 - 15 && it.x0 <= s.x1 + 15);
+      if (md) { out.note = 'The bill shows MD (meter defective) instead of a present reading, so the units billed were assessed, not metered. Raise with the DISCO.'; out.estimated = true; break; }
       const v = numberInColumn(lines[j], s.x0, s.x1);
       if (v == null) continue;
       if (/OFF\s*-?\s*PEAK/i.test(t)) out.offPeak ??= v;
@@ -154,22 +276,51 @@ export function parseBillItems(items: Item[]): BillFields {
   return out;
 }
 
-/** Load the PDF with pdf.js (loaded only when a bill is chosen) and read its first two pages. */
-export async function readBillPdf(file: File): Promise<BillFields> {
+/** Load the PDF with pdf.js (loaded only when a bill is chosen). Text bills are read directly; scanned or
+ *  printed-as-image bills (most GEPCO bills) are drawn at 300 dpi and read with OCR in the browser. */
+export async function readBillPdf(file: File, onProgress?: (message: string) => void): Promise<BillFields & { ocr: boolean }> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const worker = (await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')).default;
   pdfjs.GlobalWorkerOptions.workerSrc = worker;
   const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
-  const items: Item[] = [];
-  for (let p = 1; p <= Math.min(doc.numPages, 2); p++) {
-    const page = await doc.getPage(p);
-    const content = await page.getTextContent();
-    for (const raw of content.items) {
-      if (!('str' in raw)) continue;
-      const x = raw.transform[4], y = raw.transform[5];
-      items.push({ str: raw.str, x0: x, x1: x + (raw.width || raw.str.length * 4), y, page: p });
+  try {
+    const items: Item[] = [];
+    for (let p = 1; p <= Math.min(doc.numPages, 2); p++) {
+      const page = await doc.getPage(p);
+      const content = await page.getTextContent();
+      for (const raw of content.items) {
+        if (!('str' in raw)) continue;
+        const x = raw.transform[4], y = raw.transform[5];
+        items.push({ str: raw.str, x0: x, x1: x + (raw.width || raw.str.length * 4), y, page: p });
+      }
     }
-  }
-  await doc.destroy();
-  return parseBillItems(items);
+    const direct = parseBillItems(items);
+    if (direct.hasText) return { ...direct, ocr: false };
+
+    onProgress?.('Scanned bill: preparing the page…');
+    const page = await doc.getPage(1);
+    const scale = 300 / 72;
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(viewport.width); canvas.height = Math.round(viewport.height);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    const pageHeight = viewport.height / scale;
+
+    const { createWorker, PSM } = await import('tesseract.js');
+    const base = new URL('ocr/', document.baseURI).href;
+    const ocr = await createWorker('eng', 1, {
+      workerPath: base + 'worker.min.js', corePath: base, langPath: base + 'lang', gzip: true,
+      logger: m => { if (m.status === 'recognizing text') onProgress?.(`Reading scanned bill… ${Math.round(m.progress * 100)}%`); else if (/loading|initializ/i.test(m.status)) onProgress?.('Scanned bill: loading the text reader…'); },
+    });
+    try {
+      await ocr.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
+      const { data } = await ocr.recognize(canvas);
+      const words: Item[] = data.words.filter(w => w.text.trim() && w.confidence > 5).map(w => ({
+        str: w.text, x0: w.bbox.x0 / scale, x1: w.bbox.x1 / scale, y: pageHeight - (w.bbox.y0 + w.bbox.y1) / 2 / scale, page: 1,
+      }));
+      return { ...parseBillItems(words), ocr: true };
+    } finally { await ocr.terminate(); }
+  } finally { await doc.destroy(); }
 }

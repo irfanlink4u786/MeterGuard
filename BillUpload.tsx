@@ -3,6 +3,9 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { FileText, UploadCloud, X } from 'lucide-react';
 import { readBillPdf, type BillFields } from './billPdf';
 
+type Bill = BillFields & { ocr: boolean };
+type BulkItem = { file: File; site?: BillSite; status: 'waiting' | 'reading' | 'saved' | 'review' | 'error'; text: string; bill?: Bill };
+
 export type BillSite = { id: string; site_code: string; grid: string | null; cluster_owner: string | null };
 export type BillCycle = {
   id: string; site_id: string; billing_month: string; reading_date: string | null; issuance_date: string | null;
@@ -33,33 +36,73 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
   const [preview, setPreview] = useState('');
   const [form, setForm] = useState<Form>(blank);
   const [reading, setReading] = useState(false);
-  const [note, setNote] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+  const [note, setNote] = useState<{ kind: 'ok' | 'warn' | 'err' | 'info'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [listQuery, setListQuery] = useState('');
+  const [bulk, setBulk] = useState<BulkItem[]>([]);
+  const [bulkRunning, setBulkRunning] = useState(false);
 
   const site = sites.find(s => s.id === siteId) ?? null;
   const matches = useMemo(() => sites.filter(s => s.site_code.includes(search.trim())).slice(0, 50), [sites, search]);
   const siteById = useMemo(() => new Map(sites.map(s => [s.id, s])), [sites]);
   const siteCycles = useMemo(() => cycles.filter(c => c.site_id === siteId), [cycles, siteId]);
+  const bulkCount = (st: BulkItem['status']) => bulk.filter(x => x.status === st).length;
   const listed = useMemo(() => cycles.filter(c => (siteById.get(c.site_id)?.site_code ?? '').includes(listQuery.trim())), [cycles, siteById, listQuery]);
 
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
   const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm(f => ({ ...f, [k]: e.target.value }));
 
-  async function choose(f: File | null) {
+  function noteFor(bill: Bill): { kind: 'ok' | 'warn' | 'err'; text: string } {
+    const missing = [!bill.readingDate && 'reading date', bill.total == null && 'total register'].filter(Boolean).join(' and ');
+    const how = bill.ocr ? 'Scanned bill read with OCR' : 'Read from the bill';
+    if (bill.estimated) return { kind: 'err', text: `${bill.note} ${missing ? `Fill in the ${missing} from the PDF.` : ''}` };
+    if (!bill.hasText && !bill.ocr) return { kind: 'warn', text: 'No text could be read from this PDF. Type the reading date and total register from the bill.' };
+    if (missing) return { kind: 'warn', text: `${how}: ${bill.found.length ? bill.found.join(', ') : 'nothing usable'}. Fill in the ${missing} from the PDF.${bill.note ? ' ' + bill.note : ''}` };
+    if (bill.verified) return { kind: 'ok', text: `${how} and checked: present − previous readings × MF match the ${nf(bill.units)} units printed on the bill.${bill.note ? ' ' + bill.note : ''} Confirm the reading date, then save.` };
+    return { kind: 'warn', text: `${how}: ${bill.found.join(', ')}. ${bill.note ?? 'These readings could not be checked against the units on the bill.'} Compare them with the PDF before saving.` };
+  }
+  const siteFromName = (name: string) => { const code = name.match(/\d{4,6}/)?.[0]; return code ? sites.find(s => s.site_code === code) : undefined; };
+
+  /** Validates one bill and stores its PDF and reading. Returns a one-line summary, or throws a message for the user. */
+  async function storeBill(target: BillSite, pdf: File, f: Form): Promise<string> {
+    const peak = numOrNull(f.peak), offPeak = numOrNull(f.offPeak), mf = numOrNull(f.mf) ?? 1, units = numOrNull(f.units);
+    let total = numOrNull(f.total);
+    if (total == null && peak != null && offPeak != null) total = peak + offPeak;
+    if (!/^\d{4}-\d{2}$/.test(f.month)) throw Error('Enter the bill month.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date)) throw Error('Enter the meter reading date printed on the bill.');
+    if (total == null || !Number.isFinite(total) || total < 0) throw Error('Enter the total register reading (present reading) from the bill.');
+    if ([peak, offPeak, units].some(v => v != null && (!Number.isFinite(v) || v < 0)) || !(mf > 0)) throw Error('Readings, units and MF must be positive numbers.');
+    const readingAt = new Date(`${f.date}T${f.time || '12:00'}:00+05:00`);
+    if (readingAt.getTime() > Date.now() + 5 * 60000) throw Error('The reading date cannot be in the future.');
+    const later = cycles.find(c => c.site_id === target.id && c.reading_date && new Date(c.reading_date) > readingAt && c.baseline_total != null && c.baseline_total < total!);
+    if (later) throw Error(`A later bill (${monthLabel(later.billing_month)}) has a lower total register (${nf(later.baseline_total, 2)}). Check the reading.`);
+    const path = `${target.id}/${f.month}-${crypto.randomUUID().slice(0, 8)}.pdf`;
+    const up = await client.storage.from('meter-bills').upload(path, pdf, { contentType: 'application/pdf', upsert: false });
+    if (up.error) throw Error('PDF upload failed: ' + up.error.message);
+    const row = {
+      site_id: target.id, billing_month: f.month + '-01', reading_date: readingAt.toISOString(), issuance_date: f.issue || null,
+      baseline_total: total, baseline_peak: peak, baseline_offpeak: offPeak, multiplier: mf, last_billed_kwh: units,
+      consumer_id: f.reference.trim() || null, bill_pdf_path: path, bill_pdf_page: 1,
+    };
+    const res = await client.from('meter_billing_cycles').upsert(row, { onConflict: 'site_id,billing_month' });
+    if (res.error) { await client.storage.from('meter-bills').remove([path]); throw Error(res.error.message); }
+    return `${monthLabel(f.month)} bill read ${pkt(readingAt.toISOString())}, total register ${nf(total, 2)} kWh`;
+  }
+
+  async function choose(f: File | null, known?: { bill: Bill; site?: BillSite }) {
     setNote(null);
     if (!f) return;
     if (f.type !== 'application/pdf' && !/\.pdf$/i.test(f.name)) return setNote({ kind: 'err', text: 'Choose a PDF bill.' });
     if (f.size > 20 * 1024 * 1024) return setNote({ kind: 'err', text: 'The PDF is larger than 20 MB.' });
     if (preview) URL.revokeObjectURL(preview);
-    setFile(f); setPreview(URL.createObjectURL(f)); setReading(true); setForm(blank);
-    if (!siteId) { const code = f.name.match(/\d{4,6}/)?.[0]; const hit = code ? sites.find(s => s.site_code === code) : undefined; if (hit) { setSiteId(hit.id); setSearch(hit.site_code); } }
+    setFile(f); setPreview(URL.createObjectURL(f)); setForm(blank);
+    const hit = known?.site ?? (!siteId ? siteFromName(f.name) : undefined);
+    if (hit) { setSiteId(hit.id); setSearch(hit.site_code); }
+    if (known) { setForm(fromBill(known.bill)); setNote(noteFor(known.bill)); return; }
+    setReading(true);
     try {
-      const bill = await readBillPdf(f);
-      setForm(fromBill(bill));
-      if (!bill.hasText) setNote({ kind: 'warn', text: 'This PDF is a scanned image, so it has no text to read. Type the reading date and total register from the bill shown on the left.' });
-      else if (!bill.readingDate || bill.total == null) setNote({ kind: 'warn', text: `Read ${bill.found.length ? bill.found.join(', ') : 'nothing'} from the bill. Fill in the ${[!bill.readingDate && 'reading date', bill.total == null && 'total register'].filter(Boolean).join(' and ')} from the PDF.` });
-      else setNote({ kind: 'ok', text: `Read from the bill: ${bill.found.join(', ')}. Check the values against the PDF, then save.` });
+      const bill = await readBillPdf(f, text => setNote({ kind: 'info', text }));
+      setForm(fromBill(bill)); setNote(noteFor(bill));
     } catch (e) {
       setNote({ kind: 'warn', text: 'Could not read this PDF automatically (' + (e instanceof Error ? e.message : String(e)) + '). Type the values from the bill.' });
     } finally { setReading(false); }
@@ -69,35 +112,37 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
     e.preventDefault(); setNote(null);
     if (!site) return setNote({ kind: 'err', text: `Select the ${region} site this bill belongs to.` });
     if (!file) return setNote({ kind: 'err', text: 'Choose the bill PDF.' });
-    const peak = numOrNull(form.peak), offPeak = numOrNull(form.offPeak), mf = numOrNull(form.mf) ?? 1, units = numOrNull(form.units);
-    let total = numOrNull(form.total);
-    if (total == null && peak != null && offPeak != null) total = peak + offPeak;
-    if (!/^\d{4}-\d{2}$/.test(form.month)) return setNote({ kind: 'err', text: 'Enter the bill month.' });
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(form.date)) return setNote({ kind: 'err', text: 'Enter the meter reading date printed on the bill.' });
-    if (total == null || !Number.isFinite(total) || total < 0) return setNote({ kind: 'err', text: 'Enter the total register reading (present reading) from the bill.' });
-    if ([peak, offPeak, units].some(v => v != null && (!Number.isFinite(v) || v < 0)) || !(mf > 0)) return setNote({ kind: 'err', text: 'Readings, units and MF must be positive numbers.' });
-    const readingAt = new Date(`${form.date}T${form.time || '12:00'}:00+05:00`);
-    if (readingAt.getTime() > Date.now() + 5 * 60000) return setNote({ kind: 'err', text: 'The reading date cannot be in the future.' });
-    const later = siteCycles.find(c => c.reading_date && new Date(c.reading_date) > readingAt && c.baseline_total != null && c.baseline_total < total!);
-    if (later) return setNote({ kind: 'err', text: `A later bill (${monthLabel(later.billing_month)}) has a lower total register (${nf(later.baseline_total, 2)}). Check the reading.` });
-
     setSaving(true);
-    const path = `${site.id}/${form.month}-${crypto.randomUUID().slice(0, 8)}.pdf`;
     try {
-      const up = await client.storage.from('meter-bills').upload(path, file, { contentType: 'application/pdf', upsert: false });
-      if (up.error) throw Error('PDF upload failed: ' + up.error.message);
-      const row = {
-        site_id: site.id, billing_month: form.month + '-01', reading_date: readingAt.toISOString(), issuance_date: form.issue || null,
-        baseline_total: total, baseline_peak: peak, baseline_offpeak: offPeak, multiplier: mf, last_billed_kwh: units,
-        consumer_id: form.reference.trim() || null, bill_pdf_path: path, bill_pdf_page: 1,
-      };
-      const res = await client.from('meter_billing_cycles').upsert(row, { onConflict: 'site_id,billing_month' });
-      if (res.error) { await client.storage.from('meter-bills').remove([path]); throw Error(res.error.message); }
-      setNote({ kind: 'ok', text: `Saved: site ${site.site_code}, ${monthLabel(form.month)} bill read on ${pkt(readingAt.toISOString())}, total register ${nf(total, 2)} kWh. Field readings for this site now start from this bill reading.` });
+      const summary = await storeBill(site, file, form);
+      setNote({ kind: 'ok', text: `Saved: site ${site.site_code}, ${summary}. Field readings for this site now start from this bill reading.` });
+      setBulk(q => q.map(x => x.file === file ? { ...x, status: 'saved', text: summary } : x));
       setFile(null); if (preview) URL.revokeObjectURL(preview); setPreview(''); setForm(blank);
       onSaved();
     } catch (err) { setNote({ kind: 'err', text: err instanceof Error ? err.message : String(err) }); }
     finally { setSaving(false); }
+  }
+
+  /** Bulk: read each PDF (named with its site ID); save the ones that check out, keep the rest for review. */
+  async function runBulk(files: File[]) {
+    const queue: BulkItem[] = files.filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf').map(f => ({ file: f, site: siteFromName(f.name), status: 'waiting', text: '' }));
+    setBulk(queue); setBulkRunning(true);
+    let saved = 0;
+    for (let i = 0; i < queue.length; i++) {
+      const item = queue[i];
+      const update = (patch: Partial<BulkItem>) => { Object.assign(item, patch); setBulk([...queue]); };
+      if (!item.site) { update({ status: 'review', text: `No ${region} site ID in the file name` }); continue; }
+      update({ status: 'reading', text: 'Reading…' });
+      try {
+        const bill = await readBillPdf(item.file, t => update({ text: t }));
+        item.bill = bill;
+        const ok = bill.verified && !bill.estimated && !bill.note && bill.readingDate && bill.total != null;
+        if (!ok) { update({ status: 'review', text: noteFor(bill).text }); continue; }
+        update({ status: 'saved', text: await storeBill(item.site, item.file, fromBill(bill)) }); saved++;
+      } catch (e) { update({ status: item.bill ? 'review' : 'error', text: e instanceof Error ? e.message : String(e) }); }
+    }
+    setBulkRunning(false);
+    if (saved) onSaved();
   }
 
   async function openPdf(path: string | null) {
@@ -117,7 +162,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
             <option value="">{search.trim() ? `Select site (${sites.filter(s => s.site_code.includes(search.trim())).length} match)` : `Select site (${nf(sites.length)} sites)`}</option>
             {matches.map(s => <option key={s.id} value={s.id}>{s.site_code} — {s.grid || 'No grid'} · {s.cluster_owner || 'CO unassigned'}</option>)}
           </select></label>
-          <label className="mg-bill-drop"><UploadCloud size={26} /><b>{file ? file.name : 'Choose bill PDF'}</b><small>{reading ? 'Reading the bill…' : 'PDF up to 20 MB · a file named with the site ID selects the site'}</small>
+          <label className="mg-bill-drop"><UploadCloud size={26} /><b>{file ? file.name : 'Choose bill PDF'}</b><small>{reading ? 'Reading the bill… scanned bills take 10–30 seconds' : 'PDF up to 20 MB · a file named with the site ID selects the site'}</small>
             <input type="file" accept="application/pdf,.pdf" hidden onChange={e => { choose(e.target.files?.[0] ?? null); e.target.value = ''; }} /></label>
           {preview ? <><iframe className="mg-bill-preview" src={preview} title="Bill PDF preview" /><a className="primary mg-bill-open" href={preview} target="_blank" rel="noopener noreferrer"><FileText size={17} /> Open bill PDF to check values</a></> : <div className="mg-bill-preview mg-bill-empty">The bill appears here so you can check the values.</div>}
         </div>
@@ -140,6 +185,19 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
           <button className="primary full" disabled={saving || reading}>{saving ? 'Saving…' : 'Save bill reading'}</button>
         </div>
       </form>
+    </section>
+
+    <section className="mg-reading-panel">
+      <div className="mg-section-title"><UploadCloud size={19} /> Bulk upload — many bills at once</div>
+      <p>Choose all the bill PDFs for {region}. Each file must be named with its site ID (e.g. <code>6775.pdf</code> or <code>44418_Oct-26 Bill.pdf</code>). A bill is saved automatically only when its reading date is found and present − previous × MF matches the units printed on it; every other bill stays below for you to review. Scanned bills take about 7–10 seconds each, so keep this page open.</p>
+      <label className={'btn mg-bill-bulk-btn' + (bulkRunning ? ' disabled' : '')}><UploadCloud size={16} /> {bulkRunning ? 'Reading bills…' : 'Choose bill PDFs'}
+        <input type="file" accept="application/pdf,.pdf" multiple hidden disabled={bulkRunning} onChange={e => { const fs = [...(e.target.files ?? [])]; e.target.value = ''; if (fs.length) runBulk(fs); }} /></label>
+      {bulk.length > 0 && <>
+        <div className="mg-bill-bulk-stats"><span><b>{bulk.length}</b> bills</span><span className="ok"><b>{bulkCount('saved')}</b> saved</span><span className="warn"><b>{bulkCount('review')}</b> to review</span><span className="err"><b>{bulkCount('error')}</b> failed</span><span><b>{bulkCount('waiting') + bulkCount('reading')}</b> remaining</span></div>
+        <div className="table-wrap"><table className="mg-bill-table"><thead><tr><th>File</th><th>Site</th><th>Status</th><th>Result</th><th /></tr></thead>
+          <tbody>{bulk.map((x, i) => <tr key={i} className={'bulk-' + x.status}><td>{x.file.name}</td><td>{x.site?.site_code ?? '—'}</td><td><span className={'mg-bill-tag ' + x.status}>{x.status === 'review' ? 'Review' : x.status === 'saved' ? 'Saved' : x.status === 'error' ? 'Failed' : x.status === 'reading' ? 'Reading' : 'Waiting'}</span></td><td className="mg-bill-result">{x.text}</td>
+            <td>{(x.status === 'review' || x.status === 'error') && <button type="button" className="photo-btn" disabled={bulkRunning} onClick={() => { choose(x.file, x.bill ? { bill: x.bill, site: x.site } : undefined); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>Review</button>}</td></tr>)}</tbody></table></div>
+      </>}
     </section>
 
     <section className="mg-reading-panel">
