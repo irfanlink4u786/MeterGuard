@@ -10,7 +10,7 @@ const ORDER: Verdict[] = ['THEFT_SUSPECT', 'METER_FAULT', 'CHECK_READING', 'HIGH
 
 export default function Overview({ go }: { go: (to: string) => void }) {
   const sites = useAsync(() => loadSites(true), []);
-  const trend = useAsync(() => must(db.http<{ billing_month: string; billed_kwh: number; sites: number; sites_above_hq: number; kwh_above_hq: number }[]>('/api/analysis/billing-trend')), []);
+  const trend = useAsync(() => must(db.http<{ billing_month: string; billed_kwh: number; sites: number; sites_above_hq: number; kwh_above_hq: number; bill_amount_pkr: number | null; kwh_with_amount: number | null }[]>('/api/analysis/billing-trend')), []);
   const [region, setRegion] = useState('All');
   const all = sites.data ?? [];
   const regions = useMemo(() => ['All', ...new Set(all.map(s => s.sub_region ?? '—'))].sort(), [all]);
@@ -80,9 +80,10 @@ export default function Overview({ go }: { go: (to: string) => void }) {
         <div className="card-head"><h3>Monthly billed units · {region === 'All' ? 'your scope' : region}</h3><span className="muted small">From the billing master</span></div>
         {trend.loading ? <Loading /> : trend.error ? <ErrorBox error={trend.error} /> :
           <LineChart points={(trend.data ?? []).map(t => ({ label: month(t.billing_month), value: t.billed_kwh }))} unit="kWh" />}
-        {trend.data && trend.data.length > 0 && <div className="row small muted">
-          Latest month: {nf(trend.data[trend.data.length - 1].sites)} bills · {nf(trend.data[trend.data.length - 1].sites_above_hq)} above HQ (+10 %) · {nf(trend.data[trend.data.length - 1].kwh_above_hq)} kWh above HQ ({pkr(trend.data[trend.data.length - 1].kwh_above_hq * RULES.pkrPerKwh)})
-        </div>}
+        {trend.data && trend.data.length > 0 && (() => { const t = trend.data[trend.data.length - 1]; return <div className="row small muted">
+          {month(t.billing_month)}: {nf(t.sites)} bills · {nf(t.billed_kwh)} kWh{t.bill_amount_pkr ? <> · billed {pkr(t.bill_amount_pkr)} ({nf(t.kwh_with_amount ? t.bill_amount_pkr / t.kwh_with_amount : null, 1)} PKR/kWh actual)</> : null}
+          {' '}· {nf(t.sites_above_hq)} above HQ (+10 %) · {nf(t.kwh_above_hq)} kWh above HQ ({pkr(t.kwh_above_hq * RULES.pkrPerKwh)})
+        </div>; })()}
       </div>
 
       <div className="card">

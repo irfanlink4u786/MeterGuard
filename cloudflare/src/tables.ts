@@ -103,7 +103,7 @@ export const TABLES: Record<string, TableDef> = {
     scope: { col: 'site_code', kind: 'siteCode' }, read: 'all', write: [],
   },
   mg_master_billing_consumption: {
-    cols: { site_id: 't', billing_month: 'd', billed_kwh: 'n', source: 't', updated_at: 'ts' }, pk: ['site_id', 'billing_month'], notNull: ['billed_kwh', 'source'], defaults: { updated_at: now },
+    cols: { site_id: 't', billing_month: 'd', billed_kwh: 'n', bill_amount_pkr: 'n', source: 't', updated_at: 'ts' }, newCols: ['bill_amount_pkr'], pk: ['site_id', 'billing_month'], notNull: ['billed_kwh', 'source'], defaults: { updated_at: now },
     scope: { col: 'site_id', kind: 'siteCode' }, read: 'all', write: [],
   },
   mg_master_rms_consumption: {

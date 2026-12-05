@@ -8,7 +8,7 @@ import { LineChart } from '../components/charts';
 
 interface Detail {
   site: SiteStatus; master: Record<string, string | null> | null;
-  cycles: Record<string, any>[]; readings: Record<string, any>[]; bills: { billing_month: string; billed_kwh: number }[];
+  cycles: Record<string, any>[]; readings: Record<string, any>[]; bills: { billing_month: string; billed_kwh: number; bill_amount_pkr: number | null }[];
   cases: Record<string, any>[]; revisions: Record<string, any>[];
 }
 
@@ -108,6 +108,13 @@ function Site({ code, me, go }: { code: string; me: Me; go: (to: string) => void
       <div className="card">
         <div className="card-head"><h3>Monthly billed units (last 13 months)</h3><span className="legend"><span><i style={{ background: '#11744a' }} />Billed kWh</span><span><i style={{ background: '#c62828' }} />HQ criteria</span></span></div>
         <LineChart points={bills.map(b => ({ label: month(b.billing_month), value: b.billed_kwh }))} refValue={s.hq_kwh} refLabel="HQ" />
+        {bills.some(b => b.bill_amount_pkr) && <div className="tbl-wrap" style={{ marginTop: 10 }}><table>
+          <thead><tr><th>Month</th>{bills.map(b => <th key={b.billing_month} className="num">{month(b.billing_month)}</th>)}</tr></thead>
+          <tbody>
+            <tr><td><b>kWh</b></td>{bills.map(b => <td key={b.billing_month} className="num" style={{ color: s.hq_kwh && b.billed_kwh > s.hq_kwh * RULES.tolerance ? 'var(--bad)' : undefined }}>{nf(b.billed_kwh)}</td>)}</tr>
+            <tr><td><b>PKR</b></td>{bills.map(b => <td key={b.billing_month} className="num">{b.bill_amount_pkr ? nf(b.bill_amount_pkr) : '—'}</td>)}</tr>
+            <tr><td className="muted">PKR/kWh</td>{bills.map(b => <td key={b.billing_month} className="num muted">{b.bill_amount_pkr && b.billed_kwh > 0 ? nf(b.bill_amount_pkr / b.billed_kwh, 1) : '—'}</td>)}</tr>
+          </tbody></table></div>}
       </div>
 
       <div className="card">

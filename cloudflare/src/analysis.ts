@@ -80,9 +80,9 @@ export async function siteDetail(db: D1Database, caller: Caller, siteCode: strin
     db.prepare(`SELECT id, reading_at, peak, off_peak, total_register, peak_photo_path, off_peak_photo_path, total_photo_path, photo_path,
                 connection_status, cp_theft_observed, notes, submitter_name, submitter_mobile, submitter_designation, gps_lat, gps_lng, gps_accuracy_m, created_at
                 FROM meter_readings WHERE site_id = ? ORDER BY reading_at DESC LIMIT 30`).bind(id),
-    db.prepare(`SELECT billing_month, max(billed_kwh) AS billed_kwh FROM (
-                  SELECT billing_month, billed_kwh FROM mg_master_billing_consumption WHERE site_id = ?1
-                  UNION ALL SELECT billing_month, billed_kwh FROM mg_hq_billing_history WHERE site_id = ?1)
+    db.prepare(`SELECT billing_month, max(billed_kwh) AS billed_kwh, max(bill_amount_pkr) AS bill_amount_pkr FROM (
+                  SELECT billing_month, billed_kwh, bill_amount_pkr FROM mg_master_billing_consumption WHERE site_id = ?1
+                  UNION ALL SELECT billing_month, billed_kwh, NULL FROM mg_hq_billing_history WHERE site_id = ?1)
                 GROUP BY billing_month ORDER BY billing_month DESC LIMIT 13`).bind(siteCode),
     db.prepare('SELECT * FROM mg_case_action_register WHERE site_id = ?').bind(siteCode),
     db.prepare('SELECT * FROM mg_site_master WHERE site_id = ?').bind(siteCode),
@@ -135,7 +135,9 @@ export async function billingTrend(db: D1Database, caller: Caller) {
   const rows = (await db.prepare(`
     SELECT b.billing_month, round(sum(b.billed_kwh)) AS billed_kwh, count(*) AS sites,
       sum(CASE WHEN hq.kwh > 0 AND b.billed_kwh > hq.kwh * ${RULES.tolerance} THEN 1 ELSE 0 END) AS sites_above_hq,
-      round(sum(CASE WHEN hq.kwh > 0 AND b.billed_kwh > hq.kwh THEN b.billed_kwh - hq.kwh ELSE 0 END)) AS kwh_above_hq
+      round(sum(CASE WHEN hq.kwh > 0 AND b.billed_kwh > hq.kwh THEN b.billed_kwh - hq.kwh ELSE 0 END)) AS kwh_above_hq,
+      round(sum(b.bill_amount_pkr)) AS bill_amount_pkr,
+      round(sum(CASE WHEN b.bill_amount_pkr > 0 THEN b.billed_kwh END)) AS kwh_with_amount
     FROM mg_master_billing_consumption b
     LEFT JOIN (SELECT s.site_code, coalesce(h.locked_kwh, s.monthly_limit) AS kwh FROM meter_sites s LEFT JOIN mg_master_hq_locked_criteria h ON h.site_id = s.site_code) hq ON hq.site_code = b.site_id
     WHERE 1 = 1 ${scope.sql}

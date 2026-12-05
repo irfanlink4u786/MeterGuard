@@ -279,6 +279,7 @@ CREATE TABLE IF NOT EXISTS mg_master_billing_consumption (
   site_id TEXT NOT NULL,
   billing_month TEXT NOT NULL,
   billed_kwh REAL NOT NULL,
+  bill_amount_pkr REAL,
   source TEXT NOT NULL,
   updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   PRIMARY KEY (site_id, billing_month),
