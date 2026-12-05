@@ -358,6 +358,19 @@ async function storage(req: Request, env: Env, url: URL, bucket: string, action:
   throw new ApiError(404, 'Unknown storage action');
 }
 
+// ---------------- signing secret ----------------
+// Uses the JWT_SECRET secret when set; otherwise generates one on first start and keeps it in D1,
+// so a fresh deployment works without any manual secret. Rotating it signs everyone out.
+let cachedSecret: string | null = null;
+async function signingSecret(env: Env): Promise<string> {
+  if (env.JWT_SECRET && env.JWT_SECRET.length >= 32) return env.JWT_SECRET;
+  if (cachedSecret) return cachedSecret;
+  await env.DB.prepare("INSERT OR IGNORE INTO app_config (key, value) VALUES ('jwt_secret', ?)").bind(randomToken(48)).run();
+  const row = await env.DB.prepare("SELECT value FROM app_config WHERE key = 'jwt_secret'").first<{ value: string }>();
+  if (!row?.value) throw new Error('no secret');
+  return (cachedSecret = row.value);
+}
+
 // ---------------- router ----------------
 async function handle(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url), h = cors(req, env);
@@ -365,7 +378,8 @@ async function handle(req: Request, env: Env): Promise<Response> {
     return env.ASSETS ? env.ASSETS.fetch(req) : new Response('Not found', { status: 404 });
   }
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: h });
-  if (!env.JWT_SECRET || env.JWT_SECRET.length < 32) return errJson(new ApiError(500, 'Server is not configured: set JWT_SECRET (32+ characters)'), h);
+  try { env.JWT_SECRET = await signingSecret(env); }
+  catch { return errJson(new ApiError(503, 'Database not ready: apply the migrations (wrangler d1 migrations apply)'), h); }
   const p = url.pathname.replace(/\/+$/, '');
   try {
     let res: Response;

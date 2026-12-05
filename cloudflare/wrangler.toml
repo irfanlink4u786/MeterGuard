@@ -31,4 +31,4 @@ crons = ["17 21 * * *"]          # 02:17 PKT daily: purge expired sessions
 
 [observability]
 enabled = true
-# Secrets (never committed):  npx wrangler secret put JWT_SECRET   |   npx wrangler secret put SETUP_TOKEN
+# Optional secrets: JWT_SECRET (otherwise generated on first start and kept in D1), SETUP_TOKEN (only for /api/setup/bootstrap)
