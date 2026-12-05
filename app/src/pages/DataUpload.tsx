@@ -3,9 +3,10 @@ import { Download, Upload } from 'lucide-react';
 import { db, invalidateSites, must } from '../lib/api';
 import { downloadCsv, nf, parseCsv } from '../lib/util';
 import { useToast } from '../components/ui';
+import { RULES } from '../../../shared/verdict';
 
 type Kind = 'text' | 'num' | 'date' | 'month' | 'bool';
-interface Spec { key: string; title: string; table: string; onConflict: string; help: string; cols: { name: string; kind: Kind; required?: boolean; target?: string }[]; extra?: (r: Record<string, unknown>) => Record<string, unknown>; example: string[] }
+interface Spec { key: string; title: string; table: string; onConflict: string; help: string; cols: { name: string; kind: Kind; required?: boolean; target?: string }[]; extra?: (r: Record<string, unknown>) => Record<string, unknown>; require?: (r: Record<string, unknown>) => string | null; example: string[] }
 const today = () => new Date().toISOString().slice(0, 10);
 
 const SPECS: Spec[] = [
@@ -16,8 +17,12 @@ const SPECS: Spec[] = [
   { key: 'hq', title: 'HQ locked criteria', table: 'mg_master_hq_locked_criteria', onConflict: 'site_id', help: 'Monthly kWh approved by HQ. Replaces the current locked value for each site.',
     cols: [{ name: 'site_id', kind: 'text', required: true }, { name: 'locked_kwh', kind: 'num', required: true }, { name: 'source', kind: 'text' }],
     extra: r => ({ source: r.source ?? 'HQ criteria upload ' + today() }), example: ['5574', '3420', 'HQ criteria Dec 2026'] },
-  { key: 'rms', title: 'RMS consumption (kWh/h)', table: 'meter_rms_criteria', onConflict: 'site_code', help: 'Average telecom + battery-charging load per hour from ZTE CSU / Huawei SMU.',
-    cols: [{ name: 'site_code', kind: 'text', required: true }, { name: 'hourly_kwh', kind: 'num', required: true }], example: ['5574', '4.35'] },
+  { key: 'rms', title: 'RMS consumption (kWh/h)', table: 'meter_rms_criteria', onConflict: 'site_code',
+    help: `Telecom load per hour from ZTE CSU / Huawei SMU. Give hourly_kwh, or load_a (DC amps) and it is converted as kW = ${RULES.dcVolts} V × A ÷ 1000.`,
+    cols: [{ name: 'site_code', kind: 'text', required: true }, { name: 'hourly_kwh', kind: 'num' }, { name: 'load_a', kind: 'num' }],
+    extra: r => ({ hourly_kwh: r.hourly_kwh ?? (r.load_a === undefined ? undefined : Math.round(Number(r.load_a) * RULES.dcVolts) / 1000), load_a: undefined }),
+    require: r => typeof r.hourly_kwh === 'number' && r.hourly_kwh > 0 ? null : 'hourly_kwh or load_a must be above 0',
+    example: ['5574', '', '93.95'] },
   { key: 'billing', title: 'Monthly billed units', table: 'mg_master_billing_consumption', onConflict: 'site_id,billing_month', help: 'Billed kWh per site per month (from DISCO bills or the HQ billing report).',
     cols: [{ name: 'site_id', kind: 'text', required: true }, { name: 'billing_month', kind: 'month', required: true }, { name: 'billed_kwh', kind: 'num', required: true }, { name: 'bill_amount_pkr', kind: 'num' }, { name: 'source', kind: 'text' }],
     extra: r => ({ source: r.source ?? 'Billing upload ' + today() }), example: ['5574', '2026-11', '4120', '245300', 'LESCO Nov 2026'] },
@@ -40,7 +45,11 @@ function convert(spec: Spec, raw: Record<string, string>) {
     else if (c.kind === 'bool') out[c.name] = /^(1|yes|true|y)$/i.test(v);
     else out[c.name] = v;
   }
-  return { row: errs.length ? null : { ...out, ...(spec.extra?.(out) ?? {}) }, errs };
+  if (errs.length) return { row: null, errs };
+  const row: Record<string, unknown> = { ...out, ...(spec.extra?.(out) ?? {}) };
+  for (const k of Object.keys(row)) if (row[k] === undefined) delete row[k];
+  const bad = spec.require?.(row);
+  return bad ? { row: null, errs: [bad] } : { row, errs };
 }
 
 export default function DataUpload() {

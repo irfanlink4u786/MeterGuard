@@ -32,6 +32,7 @@ export const RULES = {
   discoExcessPct: 1.10,
   discoExcessMinKwh: 300,
   pkrPerKwh: 55,
+  dcVolts: 50,              // RMS load in amps -> kW = 50 V × A ÷ 1000; monthly kWh = kW × 30 × 24
   bands: [
     { name: 'Below 2,000', min: 0, max: 2000 },
     { name: '2,000–4,000', min: 2000, max: 4000 },
