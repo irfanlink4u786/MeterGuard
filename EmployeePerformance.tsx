@@ -1,5 +1,5 @@
 import {useEffect,useMemo,useState,type CSSProperties} from 'react';
-import {createClient} from '@supabase/supabase-js';
+import {createClient} from './backend';
 import type {MasterSite} from './SiteMasterTypes';
 type Bill={site_id:string;billed_month:string;total_units:number|null;grid:string|null};
 type Props={masterSites:MasterSite[];bills:Bill[]};

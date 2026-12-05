@@ -9,7 +9,9 @@
     "preview": "vite preview --host 0.0.0.0",
     "mobile:sync": "npm run build && cap sync",
     "mobile:android": "npm run mobile:sync && cap open android",
-    "mobile:ios": "npm run mobile:sync && cap open ios"
+    "mobile:ios": "npm run mobile:sync && cap open ios",
+    "build:cloudflare": "tsc -b && vite build --mode cloudflare",
+    "dev:cloudflare": "vite --mode cloudflare --host 0.0.0.0"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.57.0",

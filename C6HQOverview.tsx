@@ -1,6 +1,6 @@
 import type {MasterSite} from './SiteMasterTypes';
 import React, { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { createClient } from '@supabase/supabase-js';
+import { createClient } from './backend';
 
 type Bill={site_id:string;billed_month:string;total_units:number|null;grid:string|null};
 type Site={site_code:string;grid:string|null;site_name?:string|null;monthly_limit?:number|null};

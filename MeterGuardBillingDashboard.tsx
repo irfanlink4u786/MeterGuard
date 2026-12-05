@@ -1,7 +1,7 @@
 import MeterGuardFieldInvestigations from './MeterGuardFieldInvestigations';
 /// <reference types="vite/client" />
 import { useEffect, useMemo, useState } from 'react';
-import { createClient } from '@supabase/supabase-js';
+import { createClient } from './backend';
 import { Search, Download, X, ChevronRight } from 'lucide-react';
 
 const env = (import.meta as ImportMeta & {env:Record<string,string|undefined>}).env;

@@ -1,0 +1,31 @@
+{
+  "name": "meterguard-api",
+  "version": "1.0.0",
+  "description": "MeterGuard backend on Cloudflare Workers + D1 + R2",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "schema": "node --experimental-strip-types scripts/gen-schema.ts",
+    "build:web": "npm --prefix .. run build:cloudflare",
+    "dev": "npm run build:web && wrangler dev",
+    "deploy": "npm run build:web && wrangler d1 migrations apply meterguard --remote && wrangler deploy",
+    "typecheck": "tsc -p .",
+    "test": "node --experimental-transform-types test/api.test.ts",
+    "export": "node --experimental-strip-types scripts/export-supabase.ts",
+    "copy-files": "node --experimental-strip-types scripts/copy-files.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.171.0"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3"
+  },
+  "private": true,
+  "type": "module"
+}

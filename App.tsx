@@ -5,7 +5,7 @@ import { Capacitor } from '@capacitor/core';
     import GridPerformance from './GridPerformance';
     import { Fragment, useEffect, useMemo, useState, type CSSProperties } from 'react';
 
-    import { createClient, type Session } from '@supabase/supabase-js';
+    import { createClient, BACKEND, type Session } from './backend';
 
     import { ArrowRight, BarChart3, Camera, ChevronDown, ClipboardList, Gauge, LogOut, MapPin, Menu, ShieldCheck, UploadCloud, X, Zap } from 'lucide-react';
 
@@ -595,7 +595,7 @@ export default function App(){
 
      const selectedLatest=selectedSite?analyze(readings.filter(r=>r.site_id===selectedSite.id),selectedSite)[0]:null;
 
-     async function signIn(e:React.FormEvent){e.preventDefault();setAuthError('');if(!supabase)return;const username=email.trim().toLowerCase();const loginEmail=username==='meter'?'irfanw3skills@gmail.com':/^c[1-5]rm$/.test(username)?`${username}@meterguard.invalid`:username.includes('@')?username:null;if(!loginEmail){setAuthError('Enter your assigned RM username or administrator email.');return;}setBusy(true);const {error}=await supabase.auth.signInWithPassword({email:loginEmail,password});setBusy(false);if(error)setAuthError(error.message)}
+     async function signIn(e:React.FormEvent){e.preventDefault();setAuthError('');if(!supabase)return;const username=email.trim().toLowerCase();const loginEmail=BACKEND==='cloudflare'?(/^[a-z0-9._@-]{3,80}$/.test(username)?username:null):username==='meter'?'irfanw3skills@gmail.com':/^c[1-5]rm$/.test(username)?`${username}@meterguard.invalid`:username.includes('@')?username:null;if(!loginEmail){setAuthError('Enter your assigned username or administrator email.');return;}setBusy(true);const {error}=await supabase.auth.signInWithPassword({email:loginEmail,password});setBusy(false);if(error)setAuthError(error.message)}
 
      async function submit(e:React.FormEvent){
 
