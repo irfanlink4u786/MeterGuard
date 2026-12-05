@@ -270,6 +270,12 @@ CREATE TABLE IF NOT EXISTS mg_site_master (
 CREATE TABLE IF NOT EXISTS meter_rms_criteria (
   site_code TEXT NOT NULL,
   hourly_kwh REAL NOT NULL,
+  total_load_a REAL,
+  actual_load_a REAL,
+  bb_charging_a REAL,
+  power_systems INTEGER,
+  rms_vendor TEXT,
+  source TEXT,
   updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   PRIMARY KEY (site_code),
   CHECK (hourly_kwh > 0)

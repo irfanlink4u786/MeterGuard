@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Camera, ShieldAlert, SlidersHorizontal } from 'lucide-react';
-import { RULES, VERDICT_INFO } from '../../../shared/verdict';
+import { RULES, VERDICT_INFO, guessMultiplier } from '../../../shared/verdict';
 import { db, loadSites, must, type Me, type SiteStatus } from '../lib/api';
 import { day, dt, month, nf, pkr, useAsync } from '../lib/util';
 import { ErrorBox, FileLink, Loading, Tone, VerdictBadge } from '../components/ui';
 import { LineChart } from '../components/charts';
+import { BillVsRmsSite } from './BillVsRms';
 
 interface Detail {
   site: SiteStatus; master: Record<string, string | null> | null;
@@ -53,8 +54,17 @@ function Site({ code, me, go }: { code: string; me: Me; go: (to: string) => void
     }
   });
 
+  // Register read without its CT multiplier? Compare the latest bill's kWh/h with the field rate.
+  const lastBill = [...bills].reverse().find(b => b.billed_kwh > 0);
+  const mfGuess = (s.multiplier ?? 1) === 1 ? guessMultiplier(lastBill ? lastBill.billed_kwh / RULES.hoursPerMonth : null, s.actualPerHour) : null;
+
   return (
     <div className="grid" style={{ gap: 14 }}>
+      {mfGuess && <div className="callout t-warn">
+        <b>Meter multiplier missing — likely ×{mfGuess}.</b> The register advances {nf(s.actualPerHour, 2)} kWh/h but the {month(lastBill!.billing_month)} bill works out to {nf(lastBill!.billed_kwh / RULES.hoursPerMonth, 2)} kWh/h
+        ({nf(s.actualPerHour, 2)} × {mfGuess} = {nf((s.actualPerHour ?? 0) * mfGuess, 2)} kWh/h). Confirm the MF on the bill and enter it on the bill baseline; until then the verdict below understates consumption {mfGuess}-fold.
+        {s.rmsPerHour ? <> With ×{mfGuess} the site uses {nf((s.actualPerHour ?? 0) * mfGuess, 2)} kWh/h against RMS {nf(s.rmsPerHour, 2)} kWh/h.</> : null}
+      </div>}
       <div className="card">
         <div className="card-head">
           <div>
@@ -115,6 +125,11 @@ function Site({ code, me, go }: { code: string; me: Me; go: (to: string) => void
             <tr><td><b>PKR</b></td>{bills.map(b => <td key={b.billing_month} className="num">{b.bill_amount_pkr ? nf(b.bill_amount_pkr) : '—'}</td>)}</tr>
             <tr><td className="muted">PKR/kWh</td>{bills.map(b => <td key={b.billing_month} className="num muted">{b.bill_amount_pkr && b.billed_kwh > 0 ? nf(b.bill_amount_pkr / b.billed_kwh, 1) : '—'}</td>)}</tr>
           </tbody></table></div>}
+      </div>
+
+      <div className="card">
+        <div className="card-head"><h3>Bill vs RMS · last 12 months</h3><a className="small" href={`#/rms?site=${s.site_code}`}>Regional view</a></div>
+        <BillVsRmsSite code={s.site_code} compact />
       </div>
 
       <div className="card">

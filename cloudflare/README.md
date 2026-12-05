@@ -18,10 +18,11 @@ This folder contains the new MeterGuard backend that replaces Supabase:
 | Running Bill Forecast | all | Every site: R0, latest reading, actual vs HQ vs RMS kWh/h, projected bill, band, days left; filters and CSV export |
 | Site Query | all | Full calculation shown step by step, DISCO billing check, readings with photos and GPS, bills, cases |
 | Bill Baselines (R0) | admin, rm | Latest bill replaces the first visit: single form or bulk CSV + PDFs named `<site>.pdf` |
+| Bill vs RMS | admin, rm, viewer | Every site's monthly bill against its RMS load (50 V × Total Load A ÷ 1000 × 720 h): excess kWh and PKR at each bill's own rate, months above RMS, 12-month total; drill-down per site; CSV export |
 | Case Register | admin, rm, viewer | CP theft / faulty meter / DISCO excess / criteria cases, suggested from data, closure needs bill evidence |
 | Criteria Revision | all | Field request with L1/L2/L3 load, battery, OMO, photos; admin approval locks the new HQ criteria |
 | Users & Access | admin | Personal logins for security, fueling, CO, GTL, telco, RM, DD, RCTO with designation and regions |
-| Data Upload | admin | CSV: sites (add C2–C5), HQ criteria, RMS, monthly billing, site master, meter replacements |
+| Data Upload | admin | CSV: sites (add C2–C5), HQ criteria, monthly billing with PKR, site master, meter replacements; the RMS export file as-is (tab-separated, multi-system sites added together) |
 
 The verdict rules live in one file, `shared/verdict.ts`, used by both the API and the app.
 
@@ -134,7 +135,7 @@ cd cloudflare
 cp .dev.vars.example .dev.vars        # then put a random JWT_SECRET in it
 test/reset-local.sh                   # empty local database (add a .sql file of sample rows as argument)
 npm run dev                           # http://localhost:8787 with local D1 + R2
-npm test                              # 19 verdict checks + 94 end-to-end API checks
+npm test                              # 21 verdict checks + 94 end-to-end API checks
 test/run-local.sh sample.sql          # fresh database + Worker + all tests
 cd ../app && npm run dev              # app with hot reload on :5173 (API proxied to :8787)
 ```

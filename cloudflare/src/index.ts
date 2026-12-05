@@ -17,7 +17,7 @@
 import { hashPassword, verifyPassword, signJwt, verifyJwt, randomToken, sha256, hmac, hmacVerify } from './auth';
 import { ApiError, runSelect, runWrite, dbError, isAdmin, allRegions, regionKeys, type Caller, type QueryBody } from './query';
 import { BUCKETS } from './tables';
-import { siteAnalysis, siteDetail, decideRevision, billingTrend } from './analysis';
+import { siteAnalysis, siteDetail, decideRevision, billingTrend, billVsRms, billVsRmsSite } from './analysis';
 
 export interface Env {
   DB: D1Database;
@@ -383,6 +383,14 @@ async function handle(req: Request, env: Env): Promise<Response> {
     else if (p === '/api/analysis/sites' && req.method === 'GET') {
       const { caller } = await authenticate(req, env);
       res = json({ data: await siteAnalysis(env.DB, caller), generated_at: new Date().toISOString() });
+    }
+    else if (p === '/api/analysis/bill-vs-rms' && req.method === 'GET') {
+      const { caller } = await authenticate(req, env);
+      res = json({ data: await billVsRms(env.DB, caller) });
+    }
+    else if (p.startsWith('/api/analysis/bill-vs-rms/') && req.method === 'GET') {
+      const { caller } = await authenticate(req, env);
+      res = json({ data: await billVsRmsSite(env.DB, caller, decodeURIComponent(p.slice('/api/analysis/bill-vs-rms/'.length))) });
     }
     else if (p === '/api/analysis/billing-trend' && req.method === 'GET') {
       const { caller } = await authenticate(req, env);

@@ -1,6 +1,6 @@
 // Unit checks of the verdict engine with hand-calculated numbers.
 //   node --experimental-strip-types test/verdict.test.ts
-import { evaluate, bandOf } from '../../shared/verdict.ts';
+import { evaluate, bandOf, guessMultiplier } from '../../shared/verdict.ts';
 
 let pass = 0, fail = 0;
 const near = (a: number | null, b: number, eps = 1e-6) => a !== null && Math.abs(a - b) < eps;
@@ -52,6 +52,8 @@ ok('typo 16,933,079 (real site 41414) -> check reading, no projection', v.verdic
 v = evaluate({ hqMonthlyKwh: 3420, rmsKwhPerHour: 4.5, previousAt: '2026-12-01T00:00:00Z', previousTotal: 1000, latestAt: '2026-12-02T00:00:00Z', latestTotal: 1576 });
 ok('24 kWh/h (heavy AC theft) is still theft, not an entry error', v.verdict === 'THEFT_SUSPECT', v);
 ok('no baseline: avoidable = excess × 720 h (per month)', v.avoidableBasis === 'month' && near(v.avoidableKwhIfFixedNow, (24 - 4.5) * 720), v);
+ok('site 4242: billed 25.5 kWh/h vs register 1.24 kWh/h -> CT ×20', guessMultiplier(18360 / 720, 27.7 / 22.3) === 20);
+ok('no multiplier when bill and register agree', guessMultiplier(4.6, 4.5) === null);
 ok('bands', bandOf(1999) === 'Below 2,000' && bandOf(2000) === '2,000–4,000' && bandOf(8000) === 'Above 8,000');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

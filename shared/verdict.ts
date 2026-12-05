@@ -164,3 +164,17 @@ export function evaluate(i: SiteInputs): SiteVerdict {
     billWillBeHigh: projectedKwh === null || hq === null ? null : projectedKwh > hq * T,
   };
 }
+
+/** Common CT meter multipliers on DISCO bills. */
+export const CT_FACTORS = [5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 120, 150, 200];
+/**
+ * When the register is read without its multiplier, billed kWh/h ÷ field kWh/h lands close to a CT factor.
+ * Returns that factor when the match is within 12 % and the ratio is well above 1, else null.
+ */
+export function guessMultiplier(billedPerHour: number | null, fieldPerHour: number | null): number | null {
+  if (!billedPerHour || !fieldPerHour || fieldPerHour <= 0) return null;
+  const ratio = billedPerHour / fieldPerHour;
+  if (ratio < 4) return null;
+  const best = CT_FACTORS.reduce((a, f) => Math.abs(ratio / f - 1) < Math.abs(ratio / a - 1) ? f : a);
+  return Math.abs(ratio / best - 1) <= 0.12 ? best : null;
+}

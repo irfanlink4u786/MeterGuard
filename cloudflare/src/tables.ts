@@ -99,7 +99,9 @@ export const TABLES: Record<string, TableDef> = {
     pk: ['site_id'], defaults: { updated_at: now }, scope: { col: 'site_id', kind: 'siteCode' }, read: 'all', write: [],
   },
   meter_rms_criteria: {
-    cols: { site_code: 't', hourly_kwh: 'n', updated_at: 'ts' }, pk: ['site_code'], notNull: ['hourly_kwh'], defaults: { updated_at: now },
+    cols: { site_code: 't', hourly_kwh: 'n', total_load_a: 'n', actual_load_a: 'n', bb_charging_a: 'n', power_systems: 'i', rms_vendor: 't', source: 't', updated_at: 'ts' },
+    newCols: ['total_load_a', 'actual_load_a', 'bb_charging_a', 'power_systems', 'rms_vendor', 'source'],
+    pk: ['site_code'], notNull: ['hourly_kwh'], defaults: { updated_at: now },
     scope: { col: 'site_code', kind: 'siteCode' }, read: 'all', write: [],
   },
   mg_master_billing_consumption: {

@@ -144,3 +144,68 @@ export async function billingTrend(db: D1Database, caller: Caller) {
     GROUP BY b.billing_month ORDER BY b.billing_month DESC LIMIT 13`).bind(...scope.params).all()).results ?? [];
   return rows.reverse();
 }
+
+// ---------------- Bill vs RMS ----------------
+// RMS monthly kWh = RMS kWh/h × 720 h (RMS kWh/h = 50 V × Total Load A ÷ 1000, stored at upload).
+// For every month: excess = billed kWh − RMS monthly kWh; excess PKR uses that month's own PKR/kWh.
+const BVR_SQL = (scope: string, one: boolean) => `
+WITH lastm AS (SELECT max(billing_month) AS m FROM mg_master_billing_consumption),
+win AS (SELECT b.* FROM mg_master_billing_consumption b, lastm WHERE b.billing_month > date(lastm.m, '-12 months'))
+SELECT r.site_code, coalesce(s.sub_region, m.sub_region) AS sub_region, coalesce(s.grid, m.grid) AS grid,
+  coalesce(s.cluster_owner, m.cluster_owner) AS cluster_owner, coalesce(s.ms_gtl, m.ms_gtl) AS ms_gtl, s.id AS monitored_id,
+  r.hourly_kwh AS rms_kwh_per_hour, r.hourly_kwh * ${RULES.hoursPerMonth} AS rms_kwh_month, r.total_load_a, r.actual_load_a, r.bb_charging_a, r.power_systems, r.rms_vendor, r.updated_at AS rms_updated_at,
+  coalesce(h.locked_kwh, s.monthly_limit) AS hq_kwh,
+  (SELECT m FROM lastm) AS last_month,
+  l.billed_kwh AS last_billed_kwh, l.bill_amount_pkr AS last_bill_pkr,
+  count(w.billing_month) AS months, sum(CASE WHEN w.billed_kwh > 0 THEN 1 ELSE 0 END) AS billed_months,
+  sum(CASE WHEN w.billed_kwh > r.hourly_kwh * ${RULES.hoursPerMonth} * ${RULES.tolerance} THEN 1 ELSE 0 END) AS months_above,
+  sum(w.billed_kwh) AS billed_kwh_12m, sum(w.bill_amount_pkr) AS billed_pkr_12m,
+  sum(CASE WHEN w.billed_kwh > 0 THEN w.billed_kwh - r.hourly_kwh * ${RULES.hoursPerMonth} END) AS excess_kwh_12m,
+  sum(CASE WHEN w.billed_kwh > 0 AND w.bill_amount_pkr > 0 THEN (w.billed_kwh - r.hourly_kwh * ${RULES.hoursPerMonth}) * w.bill_amount_pkr / w.billed_kwh END) AS excess_pkr_12m
+FROM meter_rms_criteria r
+LEFT JOIN meter_sites s ON s.site_code = r.site_code
+LEFT JOIN mg_site_master m ON m.site_id = r.site_code
+LEFT JOIN mg_master_hq_locked_criteria h ON h.site_id = r.site_code
+LEFT JOIN mg_master_billing_consumption l ON l.site_id = r.site_code AND l.billing_month = (SELECT m FROM lastm)
+LEFT JOIN win w ON w.site_id = r.site_code
+WHERE ${one ? 'r.site_code = ?' : '1 = 1'} ${scope.replace(/s\.site_code/g, 'r.site_code')}
+GROUP BY r.site_code`;
+
+function bvrStatus(r: Record<string, any>) {
+  const rmsMonth = Number(r.rms_kwh_month);
+  if (r.last_billed_kwh === null || r.last_billed_kwh === undefined) return 'No bill';
+  if (r.last_billed_kwh === 0) return 'Zero bill';
+  if (r.last_billed_kwh > rmsMonth * RULES.tolerance) return 'Above RMS';
+  return 'Within RMS';
+}
+const bvrRow = (r: Record<string, any>) => {
+  const rate = r.last_bill_pkr > 0 && r.last_billed_kwh > 0 ? r.last_bill_pkr / r.last_billed_kwh : null;
+  const lastExcess = r.last_billed_kwh > 0 ? r.last_billed_kwh - r.rms_kwh_month : null;
+  return { ...r, status: bvrStatus(r), last_rate_pkr: rate, last_excess_kwh: lastExcess,
+    last_excess_pkr: lastExcess !== null && lastExcess > 0 ? lastExcess * (rate ?? RULES.pkrPerKwh) : null,
+    last_billed_kwh_per_hour: r.last_billed_kwh === null ? null : r.last_billed_kwh / RULES.hoursPerMonth };
+};
+
+export async function billVsRms(db: D1Database, caller: Caller) {
+  const scope = scopeClause(caller);
+  const rows = (await db.prepare(BVR_SQL(scope.sql, false)).bind(...scope.params).all<Record<string, any>>()).results ?? [];
+  return rows.map(bvrRow);
+}
+
+export async function billVsRmsSite(db: D1Database, caller: Caller, code: string) {
+  const scope = scopeClause(caller);
+  const row = (await db.prepare(BVR_SQL(scope.sql, true)).bind(code, ...scope.params).first<Record<string, any>>());
+  if (!row) throw new ApiError(404, 'No RMS data for this site, or the site is outside your sub-region');
+  const months = (await db.prepare(`SELECT billing_month, billed_kwh, bill_amount_pkr FROM mg_master_billing_consumption
+      WHERE site_id = ? AND billing_month > date((SELECT max(billing_month) FROM mg_master_billing_consumption), '-12 months') ORDER BY billing_month`).bind(code).all<Record<string, any>>()).results ?? [];
+  const rmsMonth = Number(row.rms_kwh_month);
+  return {
+    site: bvrRow(row),
+    months: months.map(m => {
+      const rate = m.bill_amount_pkr > 0 && m.billed_kwh > 0 ? m.bill_amount_pkr / m.billed_kwh : null;
+      const excess = m.billed_kwh > 0 ? m.billed_kwh - rmsMonth : null;
+      return { ...m, billed_kwh_per_hour: m.billed_kwh / RULES.hoursPerMonth, rms_kwh_month: rmsMonth, excess_kwh: excess,
+        excess_pct: excess === null || !rmsMonth ? null : (excess / rmsMonth) * 100, rate_pkr: rate, excess_pkr: excess !== null && rate !== null ? excess * rate : null };
+    }),
+  };
+}

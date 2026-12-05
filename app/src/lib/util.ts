@@ -46,19 +46,21 @@ export function downloadCsv(name: string, header: string[], rows: unknown[][]) {
 /** RFC-4180 CSV parser (quotes, commas and newlines inside quotes). Returns objects keyed by the lower-cased header. */
 export function parseCsv(text: string): Record<string, string>[] {
   const rows: string[][] = []; let row: string[] = [], cell = '', q = false;
-  text = text.replace(/^﻿/, '');
+  text = text.replace(/^\uFEFF/, '');
+  const firstLine = text.split(/\r?\n/, 1)[0];
+  const sep = firstLine.split('\t').length > firstLine.split(',').length ? '\t' : ','; // RMS exports are tab-separated
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
     else if (c === '"') q = true;
-    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === sep) { row.push(cell); cell = ''; }
     else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
     else cell += c;
   }
   if (cell || row.length) { row.push(cell); rows.push(row); }
   const [head, ...body] = rows.filter(r => r.some(x => x.trim()));
   if (!head) return [];
-  const keys = head.map(h => h.trim().toLowerCase().replace(/\s+/g, '_'));
+  const keys = head.map(h => h.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''));
   return body.map(r => Object.fromEntries(keys.map((k, i) => [k, (r[i] ?? '').trim()])));
 }
 

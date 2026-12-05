@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { BarChart3, Camera, ClipboardList, FileText, Gauge, LogOut, Search, ShieldAlert, SlidersHorizontal, Upload, UserCog, History, KeyRound, Zap } from 'lucide-react';
+import { Activity, BarChart3, Camera, ClipboardList, FileText, Gauge, LogOut, Search, ShieldAlert, SlidersHorizontal, Upload, UserCog, History, KeyRound, Zap } from 'lucide-react';
 import { db, type Me, type Role } from './lib/api';
 import { useHashRoute } from './lib/util';
 import { Loading } from './components/ui';
@@ -14,12 +14,14 @@ import Criteria from './pages/Criteria';
 import Users from './pages/Users';
 import DataUpload from './pages/DataUpload';
 import MyVisits from './pages/MyVisits';
+import BillVsRms from './pages/BillVsRms';
 
 interface NavItem { key: string; label: string; short: string; icon: ReactNode; roles: Role[]; mobile?: boolean }
 const NAV: NavItem[] = [
   { key: 'overview', label: 'Executive Overview', short: 'Overview', icon: <BarChart3 size={18} />, roles: ['admin', 'rm', 'viewer'], mobile: true },
   { key: 'reading', label: 'Take Meter Reading', short: 'Reading', icon: <Camera size={18} />, roles: ['admin', 'rm', 'field'], mobile: true },
   { key: 'bills', label: 'Running Bill Forecast', short: 'Bills', icon: <Gauge size={18} />, roles: ['admin', 'rm', 'viewer', 'field'], mobile: true },
+  { key: 'rms', label: 'Bill vs RMS', short: 'Bill/RMS', icon: <Activity size={18} />, roles: ['admin', 'rm', 'viewer'] },
   { key: 'site', label: 'Site Query', short: 'Site', icon: <Search size={18} />, roles: ['admin', 'rm', 'viewer', 'field'], mobile: true },
   { key: 'baselines', label: 'Bill Baselines (R0)', short: 'Bills R0', icon: <FileText size={18} />, roles: ['admin', 'rm'] },
   { key: 'cases', label: 'Case Register', short: 'Cases', icon: <ShieldAlert size={18} />, roles: ['admin', 'rm', 'viewer'] },
@@ -64,6 +66,7 @@ export default function App() {
   switch (current) {
     case 'overview': body = <Overview go={go} />; break;
     case 'bills': body = <RunningBills go={go} />; break;
+    case 'rms': body = <BillVsRms go={go} />; break;
     case 'site': body = <SiteDetail code={args[0]} me={me} go={go} />; break;
     case 'reading': body = <Reading code={args[0]} me={me} go={go} />; break;
     case 'baselines': body = <Baselines me={me} />; break;

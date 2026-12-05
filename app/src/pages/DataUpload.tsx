@@ -6,8 +6,24 @@ import { useToast } from '../components/ui';
 import { RULES } from '../../../shared/verdict';
 
 type Kind = 'text' | 'num' | 'date' | 'month' | 'bool';
-interface Spec { key: string; title: string; table: string; onConflict: string; help: string; cols: { name: string; kind: Kind; required?: boolean; target?: string }[]; extra?: (r: Record<string, unknown>) => Record<string, unknown>; require?: (r: Record<string, unknown>) => string | null; example: string[] }
+interface Spec { key: string; title: string; table: string; onConflict: string; help: string; cols: { name: string; kind: Kind; required?: boolean; target?: string }[]; extra?: (r: Record<string, unknown>) => Record<string, unknown>; require?: (r: Record<string, unknown>) => string | null; prepare?: (rows: Record<string, string>[]) => Record<string, string>[]; example: string[] }
 const today = () => new Date().toISOString().slice(0, 10);
+
+/** Raw RMS export -> one row per site: identical rows counted once, several power systems (RMS IDs) added together. */
+function rmsExport(rows: Record<string, string>[]): Record<string, string>[] {
+  if (!rows.length || !('total_load' in rows[0]) || !('site_id' in rows[0])) return rows;
+  const seen = new Set<string>(), by = new Map<string, { load: number; actual: number; bb: number; ids: Set<string>; vendors: Set<string> }>();
+  for (const r of rows) {
+    const key = JSON.stringify(r); if (seen.has(key)) continue; seen.add(key);
+    const site = (r.site_id ?? '').trim(); if (!site) continue;
+    const a = by.get(site) ?? { load: 0, actual: 0, bb: 0, ids: new Set<string>(), vendors: new Set<string>() };
+    a.load += Number(r.total_load) || 0; a.actual += Number(r.actual_load) || 0; a.bb += Number(r.bb_charging_current) || 0;
+    a.ids.add(r.rms_id ?? site); if (r.rms_vendor) a.vendors.add(r.rms_vendor);
+    by.set(site, a);
+  }
+  return [...by].map(([site, a]) => ({ site_code: site, load_a: String(Math.round(a.load * 100) / 100), actual_load_a: String(Math.round(a.actual * 100) / 100),
+    bb_charging_a: String(a.bb), power_systems: String(a.ids.size), rms_vendor: [...a.vendors].join('/') }));
+}
 
 const SPECS: Spec[] = [
   { key: 'sites', title: 'Monitored sites', table: 'meter_sites', onConflict: 'site_code', help: 'Adds new sites (e.g. Central-2 to Central-5) or updates existing ones. sub_region must be written like Central-2.',
@@ -17,12 +33,13 @@ const SPECS: Spec[] = [
   { key: 'hq', title: 'HQ locked criteria', table: 'mg_master_hq_locked_criteria', onConflict: 'site_id', help: 'Monthly kWh approved by HQ. Replaces the current locked value for each site.',
     cols: [{ name: 'site_id', kind: 'text', required: true }, { name: 'locked_kwh', kind: 'num', required: true }, { name: 'source', kind: 'text' }],
     extra: r => ({ source: r.source ?? 'HQ criteria upload ' + today() }), example: ['5574', '3420', 'HQ criteria Dec 2026'] },
-  { key: 'rms', title: 'RMS consumption (kWh/h)', table: 'meter_rms_criteria', onConflict: 'site_code',
-    help: `Telecom load per hour from ZTE CSU / Huawei SMU. Give hourly_kwh, or load_a (DC amps) and it is converted as kW = ${RULES.dcVolts} V × A ÷ 1000.`,
-    cols: [{ name: 'site_code', kind: 'text', required: true }, { name: 'hourly_kwh', kind: 'num' }, { name: 'load_a', kind: 'num' }],
-    extra: r => ({ hourly_kwh: r.hourly_kwh ?? (r.load_a === undefined ? undefined : Math.round(Number(r.load_a) * RULES.dcVolts) / 1000), load_a: undefined }),
+  { key: 'rms', title: 'RMS load', table: 'meter_rms_criteria', onConflict: 'site_code',
+    help: `Upload the RMS export as it comes (tab or comma separated, with SITE_ID, RMS ID, Total Load, Actual Load, BB charging Current, RMS Vendor), or a simple file with site_code and load_a / hourly_kwh. RMS kWh/h = ${RULES.dcVolts} V × Total Load (A) ÷ 1000; monthly kWh = kWh/h × 30 × 24. Sites with several power systems (e.g. 4011 and 4011-PTN) are added together; repeated rows are counted once.`,
+    cols: [{ name: 'site_code', kind: 'text', required: true }, { name: 'hourly_kwh', kind: 'num' }, { name: 'load_a', kind: 'num' }, { name: 'actual_load_a', kind: 'num' }, { name: 'bb_charging_a', kind: 'num' }, { name: 'power_systems', kind: 'num' }, { name: 'rms_vendor', kind: 'text' }],
+    prepare: rmsExport,
+    extra: r => ({ hourly_kwh: r.hourly_kwh ?? (r.load_a === undefined ? undefined : Math.round(Number(r.load_a) * RULES.dcVolts) / 1000), total_load_a: r.load_a, load_a: undefined, source: 'RMS upload ' + today() }),
     require: r => typeof r.hourly_kwh === 'number' && r.hourly_kwh > 0 ? null : 'hourly_kwh or load_a must be above 0',
-    example: ['5574', '', '93.95'] },
+    example: ['4242', '', '353', '232.72', '120', '2', 'ZTE'] },
   { key: 'billing', title: 'Monthly billed units', table: 'mg_master_billing_consumption', onConflict: 'site_id,billing_month', help: 'Billed kWh per site per month (from DISCO bills or the HQ billing report).',
     cols: [{ name: 'site_id', kind: 'text', required: true }, { name: 'billing_month', kind: 'month', required: true }, { name: 'billed_kwh', kind: 'num', required: true }, { name: 'bill_amount_pkr', kind: 'num' }, { name: 'source', kind: 'text' }],
     extra: r => ({ source: r.source ?? 'Billing upload ' + today() }), example: ['5574', '2026-11', '4120', '245300', 'LESCO Nov 2026'] },
@@ -58,7 +75,7 @@ export default function DataUpload() {
   const [rows, setRows] = useState<ReturnType<typeof convert>[]>([]), [busy, setBusy] = useState('');
   const valid = rows.filter(r => r.row);
 
-  async function load(file?: File) { if (file) setRows(parseCsv(await file.text()).map(r => convert(spec, r))); }
+  async function load(file?: File) { if (!file) return; const raw = parseCsv(await file.text()); setRows((spec.prepare ? spec.prepare(raw) : raw).map(r => convert(spec, r))); }
   async function upload() {
     try {
       for (let i = 0; i < valid.length; i += 500) {
@@ -78,7 +95,7 @@ export default function DataUpload() {
         <div className="small">Columns: {spec.cols.map(c => <code key={c.name} style={{ marginRight: 6 }}>{c.name}{c.required ? '*' : ''}</code>)}</div>
         <div className="row">
           <button className="btn" onClick={() => downloadCsv(`MeterGuard_${spec.key}_template.csv`, spec.cols.map(c => c.name), [spec.example])}><Download size={15} />Template</button>
-          <label className="btn"><Upload size={15} />Choose CSV<input type="file" accept=".csv,text/csv" hidden onChange={e => { load(e.target.files?.[0]); e.target.value = ''; }} /></label>
+          <label className="btn"><Upload size={15} />Choose file<input type="file" accept=".csv,.txt,.tsv,text/csv,text/plain" hidden onChange={e => { load(e.target.files?.[0]); e.target.value = ''; }} /></label>
         </div>
         {rows.length > 0 && <>
           <div><b>{nf(valid.length)}</b> valid · <b style={{ color: 'var(--bad)' }}>{nf(rows.length - valid.length)}</b> with errors</div>

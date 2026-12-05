@@ -33,10 +33,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 }
 export const useToast = () => useContext(ToastCtx);
 
-export function Drawer({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Drawer({ title, onClose, children, wide = false }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   return (
     <div className="drawer-back" onClick={onClose}>
-      <div className="drawer" onClick={e => e.stopPropagation()}>
+      <div className="drawer" style={wide ? { width: 'min(820px, 100%)' } : undefined} onClick={e => e.stopPropagation()}>
         <div className="row"><h2>{title}</h2><span className="spacer" /><button className="btn ghost" onClick={onClose}>Close</button></div>
         {children}
       </div>
