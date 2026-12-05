@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { FileText, UploadCloud, X } from 'lucide-react';
 import { readBillPdf, type BillFields } from './billPdf';
+import { unzipSync } from 'fflate';
 
 type Bill = BillFields & { ocr: boolean };
 type BulkItem = { file: File; site?: BillSite; status: 'waiting' | 'reading' | 'saved' | 'review' | 'error'; text: string; bill?: Bill };
@@ -124,7 +125,17 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
   }
 
   /** Bulk: read each PDF (named with its site ID); save the ones that check out, keep the rest for review. */
-  async function runBulk(files: File[]) {
+  async function runBulk(picked: File[]) {
+    // Zip files are opened in the browser: every PDF inside is taken, folders ignored.
+    const files: File[] = [];
+    for (const f of picked) {
+      if (!/\.zip$/i.test(f.name)) { files.push(f); continue; }
+      try {
+        const inside = unzipSync(new Uint8Array(await f.arrayBuffer()), { filter: e => /\.pdf$/i.test(e.name) && !/(^|\/)__MACOSX\//.test(e.name) });
+        for (const [name, data] of Object.entries(inside)) files.push(new File([data], name.split('/').pop()!, { type: 'application/pdf' }));
+      } catch { setNote({ kind: 'err', text: `Could not open ${f.name}. Make sure it is a .zip of PDF bills.` }); }
+    }
+    if (!files.length) { setNote({ kind: 'err', text: 'No PDF bills found in the selected files.' }); return; }
     const queue: BulkItem[] = files.filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf').map(f => ({ file: f, site: siteFromName(f.name), status: 'waiting', text: '' }));
     setBulk(queue); setBulkRunning(true);
     let saved = 0;
@@ -189,9 +200,9 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
 
     <section className="mg-reading-panel">
       <div className="mg-section-title"><UploadCloud size={19} /> Bulk upload — many bills at once</div>
-      <p>Choose all the bill PDFs for {region}. Each file must be named with its site ID (e.g. <code>6775.pdf</code> or <code>44418_Oct-26 Bill.pdf</code>). A bill is saved automatically only when its reading date is found and present − previous × MF matches the units printed on it; every other bill stays below for you to review. Scanned bills take about 7–10 seconds each, so keep this page open.</p>
-      <label className={'btn mg-bill-bulk-btn' + (bulkRunning ? ' disabled' : '')}><UploadCloud size={16} /> {bulkRunning ? 'Reading bills…' : 'Choose bill PDFs'}
-        <input type="file" accept="application/pdf,.pdf" multiple hidden disabled={bulkRunning} onChange={e => { const fs = [...(e.target.files ?? [])]; e.target.value = ''; if (fs.length) runBulk(fs); }} /></label>
+      <p>Choose all the bill PDFs for {region}, or one <b>.zip</b> file containing them. Each PDF must be named with its site ID (e.g. <code>6775.pdf</code> or <code>44418_Oct-26 Bill.pdf</code>). A bill is saved automatically only when its reading date is found and present − previous × MF matches the units printed on it; every other bill stays below for you to review. Scanned bills take about 7–10 seconds each, so keep this page open.</p>
+      <label className={'btn mg-bill-bulk-btn' + (bulkRunning ? ' disabled' : '')}><UploadCloud size={16} /> {bulkRunning ? 'Reading bills…' : 'Choose bill PDFs or a .zip'}
+        <input type="file" accept="application/pdf,.pdf,.zip,application/zip,application/x-zip-compressed" multiple hidden disabled={bulkRunning} onChange={e => { const fs = [...(e.target.files ?? [])]; e.target.value = ''; if (fs.length) runBulk(fs); }} /></label>
       {bulk.length > 0 && <>
         <div className="mg-bill-bulk-stats"><span><b>{bulk.length}</b> bills</span><span className="ok"><b>{bulkCount('saved')}</b> saved</span><span className="warn"><b>{bulkCount('review')}</b> to review</span><span className="err"><b>{bulkCount('error')}</b> failed</span><span><b>{bulkCount('waiting') + bulkCount('reading')}</b> remaining</span></div>
         <div className="table-wrap"><table className="mg-bill-table"><thead><tr><th>File</th><th>Site</th><th>Status</th><th>Result</th><th /></tr></thead>
