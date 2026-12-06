@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { monthBefore, nextOnDay, useReadingDays, type ReadingDay } from './readingDates';
+import { dayIn, monthBefore, nextOnDay, useReadingDays, type ReadingDay } from './readingDates';
 
 // Site-wise bill reconciliation, shared by every sub-region (C1–C6): one component, so a change here applies to all.
 // Cycle: last DISCO bill reading (R0) -> 1st field visit -> 2nd field visit -> next bill.
@@ -44,7 +44,7 @@ type Row = {
   site: ReconSite; co: string; gtl: string; hasBill: boolean; cycle: ReconCycle | null; mf: number;
   r0At: number | null; r0: number | null; v1: ReconReading | null; v2: ReconReading | null; nextAt: number | null; nextEstimated: boolean;
   usedSoFar: number | null; rate: number | null; rateBasis: string; hoursLeft: number | null; expected: number | null; expectedReading: number | null;
-  hq: number | null; rmsHour: number | null; lastBilled: number | null; status: string; tone: Tone; steps: Step[]; cmp: Cmp[]; note: string; sort: number;
+  hq: number | null; rmsHour: number | null; lastBilled: number | null; lastDiscoAt?: number | null; monthReadAt?: number | null; status: string; tone: Tone; steps: Step[]; cmp: Cmp[]; note: string; sort: number;
 };
 
 export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle | null, rmsHour: number | null, m: Master | undefined, now: number, rd: ReadingDay | null): Row {
@@ -166,7 +166,16 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
       if (hrs > 0 && (used < 0 || used / hrs > 60 || (level > 0 && used / hrs > level * 8))) return null;
       return c;
     };
-    return sites.map(s => build(s, byReads.get(String(s.id)) || [], usable(byCycle.get(String(s.id)), byReads.get(String(s.id)) || []), rmsCriteria[s.site_code] ?? null, master.get(s.site_code), now, readingDay(String(s.id))))
+    const pkNow = new Date(now + 5 * H);
+    return sites.map(s => {
+      const raw = byCycle.get(String(s.id)), rd = readingDay(String(s.id));
+      const row = build(s, byReads.get(String(s.id)) || [], usable(raw, byReads.get(String(s.id)) || []), rmsCriteria[s.site_code] ?? null, master.get(s.site_code), now, rd);
+      // Shown beside the site id: the DISCO's last reading date and its reading date in the current month.
+      row.lastDiscoAt = raw?.reading_date ? Date.parse(raw.reading_date) : null;
+      const dd = rd?.day ?? (raw?.reading_date ? new Date(Date.parse(raw.reading_date) + 5 * H).getUTCDate() : null);
+      row.monthReadAt = dd ? dayIn(pkNow.getUTCFullYear(), pkNow.getUTCMonth(), dd) : null;
+      return row;
+    })
       .sort((a, b) => a.sort - b.sort || (b.expected ?? -1) - (a.expected ?? -1) || a.site.site_code.localeCompare(b.site.site_code, undefined, { numeric: true }));
   }, [sites, readings, cycles, rmsCriteria, masterSites, readingDay]);
 
@@ -215,7 +224,7 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
     <div className="recon-list">
       {list.slice(0, shown).map(r => { const t = TONE[r.tone]; return <article key={r.site.id} className="recon-card" style={{ borderColor: t.edge }}>
         <header>
-          <b className="recon-site">Site {r.site.site_code}</b><span className="recon-meta">{r.site.grid || 'No grid'} · {r.co} / {r.gtl}</span>
+          <b className="recon-site">Site {r.site.site_code}</b><span className="recon-dates"><span>Last DISCO reading <b>{r.lastDiscoAt ? day(new Date(r.lastDiscoAt).toISOString()) : '—'}</b></span><span>Reading this month <b>{r.monthReadAt ? day(new Date(r.monthReadAt).toISOString()) : '—'}</b></span></span><span className="recon-meta">{r.site.grid || 'No grid'} · {r.co} / {r.gtl}</span>
           <span className="recon-status" style={{ background: t.bg, color: t.ink }}>{r.status}</span>
           <button type="button" className="recon-evidence" onClick={() => setOpen(r.site.id)}>View evidence</button>
         </header>
