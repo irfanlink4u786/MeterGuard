@@ -39,7 +39,7 @@ async function pages<T>(q: (a: number, b: number) => PromiseLike<{ data: T[] | n
 
 /** Billing of one sub-region with criteria, flags and findings for the latest month. */
 export function useHighBill(client: SupabaseClient, region: string) {
-  const [state, setState] = useState<{ uuid: Map<string, string>; cycles: { site_id: string; reading_date: string | null }[]; loading: boolean; error: string; bills: Map<string, { grid: string; tl: string; m: Record<string, number> }>; crit: Map<string, { kwh: number; basis: string }>; findings: Finding[]; tableMissing: boolean }>({ uuid: new Map(), cycles: [], loading: true, error: '', bills: new Map(), crit: new Map(), findings: [], tableMissing: false });
+  const [state, setState] = useState<{ visits: { site_id: string; reading_at: string }[]; uuid: Map<string, string>; cycles: { site_id: string; reading_date: string | null }[]; loading: boolean; error: string; bills: Map<string, { grid: string; tl: string; m: Record<string, number> }>; crit: Map<string, { kwh: number; basis: string }>; findings: Finding[]; tableMissing: boolean }>({ visits: [], uuid: new Map(), cycles: [], loading: true, error: '', bills: new Map(), crit: new Map(), findings: [], tableMissing: false });
   const load = useCallback(async () => {
     setState(s => ({ ...s, loading: true, error: '' }));
     try {
@@ -64,7 +64,11 @@ export function useHighBill(client: SupabaseClient, region: string) {
       const ids = [...new Set([...rows.map(r => uuid.get(r.site_id)), ...findings.map(f => uuid.get(f.site_id))].filter((x): x is string => !!x))], cycles: { site_id: string; reading_date: string | null }[] = [];
       const chunks: string[][] = []; for (let k = 0; k < ids.length; k += 150) chunks.push(ids.slice(k, k + 150));
       for (const part of await Promise.all(chunks.map(c => pages<{ site_id: string; reading_date: string | null }>((a, b) => client.from('meter_billing_cycles').select('site_id,reading_date').in('site_id', c).range(a, b))))) cycles.push(...part);
-      setState({ uuid, cycles, loading: false, error: '', bills, crit, findings, tableMissing });
+      // Field readings of the current month (1st and 2nd visit).
+      const monthStart = new Date(Date.UTC(new Date().getUTCFullYear(), new Date(Date.now() + 5 * 3600e3).getUTCMonth(), 1) - 5 * 3600e3).toISOString();
+      const visits: { site_id: string; reading_at: string }[] = [];
+      for (const part of await Promise.all(chunks.map(c => pages<{ site_id: string; reading_at: string }>((a, b) => client.from('meter_readings').select('site_id,reading_at').in('site_id', c).gte('reading_at', monthStart).order('reading_at').range(a, b))))) visits.push(...part);
+      setState({ visits, uuid, cycles, loading: false, error: '', bills, crit, findings, tableMissing });
     } catch (e) { setState(s => ({ ...s, loading: false, error: e instanceof Error ? e.message : String(e) })); }
   }, [client, region]);
   useEffect(() => { void load(); }, [load]);
@@ -316,10 +320,15 @@ export function FieldCases({ client, hb, region }: { client: SupabaseClient; hb:
   const visit = (c: Case) => { const id = hb.uuid.get(c.id), rd = id ? readingDay(id) : null; return rd ? nextOnDay(rd.day, now, 2) : null; };
   const win = (t: number) => { const d = (x: number) => new Date(x + 5 * 3600e3).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' }); return `${d(t - 2 * DAY)} – ${d(t + 2 * DAY)}`; };
   const reason = (c: Case) => c.f?.sub_category ?? 'Pending RCA';
+  const lastRead = new Map<string, number>(); for (const x of hb.cycles) if (x.reading_date) { const t = Date.parse(x.reading_date); if (t > (lastRead.get(x.site_id) ?? 0)) lastRead.set(x.site_id, t); }
+  const visitsBy = new Map<string, number[]>(); for (const v of hb.visits) { const a = visitsBy.get(v.site_id) ?? []; a.push(Date.parse(v.reading_at)); visitsBy.set(v.site_id, a); }
+  const dt = (t: number | null | undefined) => t == null ? '—' : new Date(t + 5 * 3600e3).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit', timeZone: 'UTC' });
+  const vis = (c: Case, k: number) => { const id = hb.uuid.get(c.id); return id ? (visitsBy.get(id) ?? []).sort((a, b) => a - b)[k] ?? null : null; };
   const open = cases.filter(c => !resolved(c));
   const dueWeek = open.filter(c => { const t = visit(c); return t != null && t - 2 * DAY <= now + 7 * DAY; });
   const list = (sub === 'All' ? cases : cases.filter(c => reason(c) === sub)).sort((a, b) => Number(resolved(a)) - Number(resolved(b)) || (visit(a) ?? 9e15) - (visit(b) ?? 9e15) || b.excess - a.excess);
   const n = (cat: string) => cases.filter(c => c.f?.category === cat).length;
+  const curMon = new Date(now + 5 * 3600e3).toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' });
   const rca = cases.filter(c => c.f?.sub_category).length;
   const exportRows: SiteMonth[] = list.filter(c => c.month === month).map(c => ({ id: c.id, grid: c.grid, tl: c.tl, kwh: hb.bills.get(c.id)?.m[month] ?? 0, last: null, change: null, criteria: c.criteria, basis: '', excess: c.excess, flagged: true }));
   return <div className="hb">
@@ -334,12 +343,13 @@ export function FieldCases({ client, hb, region }: { client: SupabaseClient; hb:
     <div className="hb-subtabs">{['All', 'Pending RCA', ...SUBS].map(s => { const c = s === 'All' ? open.length : open.filter(x => reason(x) === s).length; return <button key={s} type="button" className={(sub === s ? 'on ' : '') + (s === 'All' || s === 'Pending RCA' ? '' : isActual(s) ? 'a' : 'b')} onClick={() => setSub(s)}>{s === 'All' ? 'All high bills' : s}<b>{c}</b></button>; })}</div>
     <div className="hb-bar"><span style={{ marginLeft: 0 }}>Field staff visit each site inside its window: the site's next DISCO meter-reading date ±2 days. Open cases first, earliest visit first.</span>
       <button type="button" className="primary" style={{ marginLeft: 'auto' }} disabled={!exportRows.length} onClick={() => void exportExcel(region, month, exportRows, fmap, `Visit_Plan_${region.replace('Central-', 'C')}_${month}.xlsx`)}><Download size={16} /> Export</button></div>
-    <div className="hb-table"><table><thead><tr><th>Site</th><th>Grid</th><th>Team Lead</th><th>Reason</th><th>Excess kWh</th><th>Visit window</th><th>Next bill</th></tr></thead>
+    <div className="hb-table"><table><thead><tr><th>Site</th><th>Grid</th><th>Team Lead</th><th>Reason</th><th>Excess kWh</th><th>Last bill reading</th><th>1st visit ({curMon})</th><th>2nd visit ({curMon})</th><th>Visit window</th><th>Next bill expected</th><th>Next bill</th></tr></thead>
       <tbody>{list.map(c => { const nb = nextBill(c), ok = resolved(c), t = visit(c), r = reason(c); return <tr key={c.id + c.month} title={c.f?.remarks ?? ''}>
         <td><b>{c.id}</b></td><td>{c.grid}</td><td>{c.tl}</td><td><span className={'hb-tag ' + (!c.f?.sub_category ? 'info' : isActual(r) ? 'ok' : 'pend')}>{r}{c.f?.meter_fault_type ? ' · ' + c.f.meter_fault_type : ''}</span></td>
-        <td className="bad">{nf(c.excess)}</td><td className={!ok && t != null && t - 2 * DAY <= now + 7 * DAY ? 'bad' : ''}>{ok ? '—' : t == null ? 'Reading day unknown' : win(t)}</td>
+        <td className="bad">{nf(c.excess)}</td><td>{dt(lastRead.get(hb.uuid.get(c.id) ?? ''))}</td><td className={vis(c, 0) ? 'ok' : ''}>{vis(c, 0) ? dt(vis(c, 0)) : 'Not done'}</td><td className={vis(c, 1) ? 'ok' : ''}>{vis(c, 1) ? dt(vis(c, 1)) : 'Not done'}</td>
+        <td className={!ok && t != null && t - 2 * DAY <= now + 7 * DAY ? 'bad' : ''}>{ok ? '—' : t == null ? 'Reading day unknown' : win(t)}</td><td>{t == null ? '—' : <>{dt(t + 5 * DAY)}<small>read {dt(t)}</small></>}</td>
         <td className={nb == null ? '' : ok ? 'ok' : 'bad'}>{nb == null ? 'Awaited' : ok ? 'Resolved · ' + nf(nb) : 'Still high · ' + nf(nb)}</td></tr>; })}
-        {!list.length && <tr><td colSpan={7} className="hb-empty">No high bills in this list.</td></tr>}</tbody></table></div>
+        {!list.length && <tr><td colSpan={11} className="hb-empty">No high bills in this list.</td></tr>}</tbody></table></div>
   </div>;
 }
 
