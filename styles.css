@@ -336,3 +336,5 @@ th{background:#f4f8f6;color:#46695c}
  .mg-hero h1{font-size:19px!important}
  .mg-hero>div:last-child>div:first-child,.mg-hero>div:last-child>div:last-child{display:none!important}
 }
+
+@media(max-width:760px){.mg-desktop-only{display:none!important}}

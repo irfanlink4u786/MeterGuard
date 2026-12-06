@@ -67,13 +67,21 @@ export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle 
   const stale = hasBill && latest != null && nextAt != null && nextAt < Date.parse(latest.reading_at);
   if (stale) { const d = new Date(r0At! + 5 * H).getUTCDate(); nextAt = nextOnDay(rd?.day ?? d, Math.max(Date.parse(latest!.reading_at), now - 2 * 24 * H)); prevAt = nextAt != null ? monthBefore(nextAt) : null; }
   const nextEstimated = !hasBill || stale || !cycle!.next_reading_date;
-  let rate: number | null = null, rateBasis = '', usedSoFar: number | null = null, invalid = false;
+  let rate: number | null = null, rateBasis = '', usedSoFar: number | null = null, invalid = false, invalidNote = '';
   if (latest && base != null && baseAt != null && (hasBill || latest !== start)) {
     usedSoFar = (Number(latest.total_register) - base) * mf;
     const fromAt = v2 ? Date.parse(v1!.reading_at) : baseAt, fromVal = v2 ? Number(v1!.total_register) : base;
     const hrs = (Date.parse(latest.reading_at) - fromAt) / H, used = (Number(latest.total_register) - fromVal) * mf;
     if (hrs > 0 && used >= 0 && usedSoFar >= 0) { rate = used / hrs; rateBasis = v2 ? 'rate between the two visits' : hasBill ? (stale ? 'average rate since the last bill' : 'rate since the bill') : 'rate since the first reading'; }
     else invalid = true;
+    // Implausible jump (typo, wrong register or a skipped digit): a telecom site does not draw more than ~60 kWh/h,
+    // nor 8x its own HQ / RMS / last-bill level. Such a reading is flagged instead of being projected.
+    const typical = Math.max(site.monthly_limit ? Number(site.monthly_limit) / 720 : 0, rmsHour ?? 0, cycle?.last_billed_kwh ? Number(cycle.last_billed_kwh) / 720 : 0);
+    if (rate != null && (rate > 60 || (typical > 0 && rate > typical * 8))) {
+      invalid = true;
+      invalidNote = `Reading jump not plausible: +${Math.round(used).toLocaleString('en-PK')} kWh in ${Math.round(hrs)} h = ${rate.toFixed(1)} kWh/h${typical > 0 ? ` (site normally ~${typical.toFixed(1)} kWh/h)` : ''}. Check the meter photo: likely a typo or a different register.`;
+      rate = null;
+    }
   }
   const hoursLeft = nextAt != null && latest ? Math.max(0, (nextAt - Date.parse(latest.reading_at)) / H) : null;
   const expected = rate == null ? null : hasBill && !stale ? usedSoFar! + rate * (hoursLeft ?? 0) : nextAt != null && prevAt != null ? rate * (nextAt - prevAt) / H : rate * 720;
@@ -85,9 +93,9 @@ export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle 
 
   let status = '', tone: Tone = 'wait', sort = 5, note = '';
   if (!hasBill && visits.length === 0 && !start) { status = 'No bill or visit yet'; sort = 7; note = 'Upload the latest bill to start the cycle.'; }
+  else if (invalid) { status = 'Check reading'; tone = 'high'; sort = 0; note = invalidNote || 'A reading is lower than the one before it, or out of time order.'; }
   else if (!hasBill && rate == null) { status = '1 reading noted'; sort = 6; note = 'One more noted reading gives the rate: the forecast starts from any noted reading, no bill needed.'; }
   else if (hasBill && !v1) { status = 'Awaiting 1st visit'; sort = 4; note = 'A 1st visit is needed for a projection.'; }
-  else if (invalid) { status = 'Check reading'; tone = 'high'; sort = 0; note = 'A reading is lower than the one before it, or out of time order.'; }
   else if (expected != null) {
     if (!stale && lastBilled != null && lastBilled > expected * TOL && lastBilled - expected >= DISCO_MIN_KWH) { status = 'Bill higher than meter'; tone = 'disco'; sort = 1; note = `Last bill ${n0(lastBilled)} kWh is ${pct(lastBilled, expected)} above metered use: raise with the DISCO.`; }
     else if (rms != null && expected > rms * TOL) { status = 'Above RMS ' + pct(expected, rms); tone = 'high'; sort = 0; note = 'Check for CP supply taken by others, or request an HQ revision if the load has grown.'; }
