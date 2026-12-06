@@ -5,7 +5,6 @@
     import BillUpload, { type BillCycle } from './BillUpload';
     import SiteRecon from './SiteRecon';
     import SiteQuery from './SiteQuery';
-    import SiteDbUpload from './SiteDbUpload';
     import { HighBillArea } from './HighBill';
     import { Fragment, useEffect, useMemo, useState, type CSSProperties } from 'react';
 
@@ -172,7 +171,7 @@ function HQBillingUploader({client,session}:{client:any;session:Session|null}){
  return <><section style={{background:'#fff',border:'1px solid #dce5ed',borderRadius:16,padding:20,marginBottom:18,color:'#173c45'}}>
  <h3 style={{margin:'0 0 8px'}}>HQ High Billing Data Upload</h3><p style={{margin:'0 0 12px',fontSize:13}}>Upload billing history by site and month (CSV: Site ID, Billing Month, Billed kWh) for any sub-region. The Energy & Billing Overview shows the latest uploaded month. Columns the file does not carry (criteria, status, remarks) are left unchanged.</p>
  <div style={{display:'flex',gap:12,alignItems:'center',flexWrap:'wrap'}}><span style={{fontSize:13}}>Last HQ upload: {last?new Date(last).toLocaleString('en-PK'):'No uploads yet'}</span>{admin?<label style={{padding:'9px 14px',borderRadius:8,background:'#0e5c70',color:'white',cursor:busy?'wait':'pointer'}}> {busy?'Uploading…':'Upload HQ Billing CSV'}<input type="file" accept=".csv,text/csv" disabled={busy} style={{display:'none'}} onChange={e=>{const f=e.target.files?.[0];if(f)void upload(f);e.target.value='';}}/></label>:<span style={{fontSize:12}}>Admin upload permission required</span>}</div>
- {feedback&&<p role="status" style={{margin:'12px 0 0',fontSize:13}}>{feedback}</p>}</section>{client&&<SiteDbUpload client={client} admin={admin}/>}</>;
+ {feedback&&<p role="status" style={{margin:'12px 0 0',fontSize:13}}>{feedback}</p>}</section></>;
 }
 
 // C-6 HQ Overview is embedded in App.tsx; no separate C6HQOverview.tsx import is required.

@@ -356,5 +356,5 @@ export function FieldCases({ client, hb, region }: { client: SupabaseClient; hb:
 /** The three linked tabs share one load of the sub-region's billing and findings. */
 export function HighBillArea({ client, region, tab, setTab, uploads }: { client: SupabaseClient; region: string; tab: 'hb-overview' | 'hb-review' | 'hb-cases'; setTab: (t: 'hb-overview' | 'hb-review' | 'hb-cases') => void; uploads?: JSX.Element | null }) {
   const hb = useHighBill(client, region);
-  return tab === 'hb-overview' ? <BillingOverview hb={hb} region={region} onOpen={setTab} /> : tab === 'hb-review' ? <><HighBillReview client={client} hb={hb} region={region} />{uploads && <details className="hb-uploads"><summary>Data uploads (admin): billing history and Site DB</summary>{uploads}</details>}</> : <FieldCases client={client} hb={hb} region={region} />;
+  return tab === 'hb-overview' ? <BillingOverview hb={hb} region={region} onOpen={setTab} /> : tab === 'hb-review' ? <><HighBillReview client={client} hb={hb} region={region} />{uploads && <details className="hb-uploads"><summary>Data upload (admin): billing history</summary>{uploads}</details>}</> : <FieldCases client={client} hb={hb} region={region} />;
 }
