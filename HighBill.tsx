@@ -61,8 +61,9 @@ export function useHighBill(client: SupabaseClient, region: string) {
       const f = await client.from('mg_high_bill_findings').select('*').eq('sub_region', region).limit(10000);
       if (f.error) tableMissing = /does not exist|schema cache/i.test(f.error.message); else findings = (f.data as Finding[]) ?? [];
       const uuid = new Map(sites.map(x => [String(x.site_code), x.id]));
-      const ids = [...new Set(findings.map(f => uuid.get(f.site_id)).filter((x): x is string => !!x))], cycles: { site_id: string; reading_date: string | null }[] = [];
-      for (let k = 0; k < ids.length; k += 150) cycles.push(...await pages<{ site_id: string; reading_date: string | null }>((a, b) => client.from('meter_billing_cycles').select('site_id,reading_date').in('site_id', ids.slice(k, k + 150)).range(a, b)));
+      const ids = [...new Set([...rows.map(r => uuid.get(r.site_id)), ...findings.map(f => uuid.get(f.site_id))].filter((x): x is string => !!x))], cycles: { site_id: string; reading_date: string | null }[] = [];
+      const chunks: string[][] = []; for (let k = 0; k < ids.length; k += 150) chunks.push(ids.slice(k, k + 150));
+      for (const part of await Promise.all(chunks.map(c => pages<{ site_id: string; reading_date: string | null }>((a, b) => client.from('meter_billing_cycles').select('site_id,reading_date').in('site_id', c).range(a, b))))) cycles.push(...part);
       setState({ uuid, cycles, loading: false, error: '', bills, crit, findings, tableMissing });
     } catch (e) { setState(s => ({ ...s, loading: false, error: e instanceof Error ? e.message : String(e) })); }
   }, [client, region]);
@@ -301,38 +302,44 @@ export function HighBillReview({ client, hb, region }: { client: SupabaseClient;
 export function FieldCases({ client, hb, region }: { client: SupabaseClient; hb: HB; region: string }) {
   const [sub, setSub] = useState<string>('All');
   const readingDay = useReadingDays(client, region, hb.cycles);
+  const rows = useMemo(() => hb.latest ? hb.siteMonth(hb.latest).filter(r => r.flagged) : [], [hb]);
   if (hb.loading) return <p className="hb-note">Loading…</p>;
-  const all = hb.findings.filter(f => f.sub_category);
-  const now = Date.now(), DAY = 864e5;
+  const now = Date.now(), DAY = 864e5, month = hb.latest;
   const fmap = new Map(hb.findings.map(f => [findingKey(f), f]));
-  const nextBill = (f: Finding) => { const [y, m] = f.billing_month.split('-').map(Number); const nm = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7); return hb.bills.get(f.site_id)?.m[nm] ?? null; };
-  const resolved = (f: Finding) => { const nb = nextBill(f); return nb != null && f.criteria_kwh != null && nb <= f.criteria_kwh * FLAG; };
-  // Visit plan: field reading within ±2 days of the site's next DISCO meter-reading date.
-  const visit = (f: Finding) => { const id = hb.uuid.get(f.site_id), rd = id ? readingDay(id) : null; if (!rd) return null; const t = nextOnDay(rd.day, now, 2); return t == null ? null : t; };
+  const nextOf = (m: string) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo, 1)).toISOString().slice(0, 7); };
+  // Every high bill of the latest month (with or without RCA) plus earlier RCA cases still open.
+  type Case = { id: string; grid: string; tl: string; month: string; excess: number; criteria: number | null; f?: Finding };
+  const cases: Case[] = rows.map(r => ({ id: r.id, grid: r.grid, tl: r.tl, month, excess: r.excess, criteria: r.criteria, f: fmap.get(r.id + '|' + month) }));
+  for (const f of hb.findings) if (f.sub_category && f.billing_month.slice(0, 7) < month && !cases.some(c => c.id === f.site_id)) cases.push({ id: f.site_id, grid: f.grid ?? '', tl: f.team_leader ?? '', month: f.billing_month.slice(0, 7), excess: f.excess_kwh ?? 0, criteria: f.criteria_kwh, f });
+  const nextBill = (c: Case) => hb.bills.get(c.id)?.m[nextOf(c.month)] ?? null;
+  const resolved = (c: Case) => { const nb = nextBill(c); return nb != null && c.criteria != null && nb <= c.criteria * FLAG; };
+  const visit = (c: Case) => { const id = hb.uuid.get(c.id), rd = id ? readingDay(id) : null; return rd ? nextOnDay(rd.day, now, 2) : null; };
   const win = (t: number) => { const d = (x: number) => new Date(x + 5 * 3600e3).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' }); return `${d(t - 2 * DAY)} – ${d(t + 2 * DAY)}`; };
-  const open = all.filter(f => !resolved(f));
-  const dueWeek = open.filter(f => { const t = visit(f); return t != null && t - 2 * DAY <= now + 7 * DAY; });
-  const list = (sub === 'All' ? all : all.filter(f => f.sub_category === sub)).sort((a, b) => Number(resolved(a)) - Number(resolved(b)) || (visit(a) ?? 9e15) - (visit(b) ?? 9e15) || (b.excess_kwh ?? 0) - (a.excess_kwh ?? 0));
-  const asRows = (fs: Finding[]): SiteMonth[] => fs.map(f => ({ id: f.site_id, grid: f.grid ?? '', tl: f.team_leader ?? '', kwh: f.billed_kwh ?? 0, last: f.last_month_kwh, change: null, criteria: f.criteria_kwh, basis: f.criteria_basis ?? '', excess: f.excess_kwh ?? 0, flagged: true }));
-  const n = (c: string) => all.filter(f => f.category === c).length;
+  const reason = (c: Case) => c.f?.sub_category ?? 'Pending RCA';
+  const open = cases.filter(c => !resolved(c));
+  const dueWeek = open.filter(c => { const t = visit(c); return t != null && t - 2 * DAY <= now + 7 * DAY; });
+  const list = (sub === 'All' ? cases : cases.filter(c => reason(c) === sub)).sort((a, b) => Number(resolved(a)) - Number(resolved(b)) || (visit(a) ?? 9e15) - (visit(b) ?? 9e15) || b.excess - a.excess);
+  const n = (cat: string) => cases.filter(c => c.f?.category === cat).length;
+  const rca = cases.filter(c => c.f?.sub_category).length;
+  const exportRows: SiteMonth[] = list.filter(c => c.month === month).map(c => ({ id: c.id, grid: c.grid, tl: c.tl, kwh: hb.bills.get(c.id)?.m[month] ?? 0, last: null, change: null, criteria: c.criteria, basis: '', excess: c.excess, flagged: true }));
   return <div className="hb">
     <div className="hb-kpis">
-      {card('Sites with RCA', nf(all.length), 'finding given by sub-region', 'info')}
+      {card('High bills · ' + monthLabel(month), nf(cases.length), `${nf(cases.reduce((a, c) => a + c.excess, 0))} kWh above criteria`, 'bad', <AlertTriangle size={15} />)}
+      {card('RCA given', `${nf(rca)} / ${nf(cases.length)}`, `${nf(cases.length - rca)} pending from sub-region`, rca === cases.length ? 'ok' : 'neutral')}
       {card('As per Actual', nf(n('As per Actual')), 'billed = meter reading', 'info')}
       {card('High Billing', nf(n('High Billing')), 'bill ≠ real consumption', 'info')}
-      {card('Resolved on next bill', nf(all.length - open.length), 'back within criteria +10%', 'ok', <CheckCircle2 size={15} />)}
-      {card('Open cases', nf(open.length), `${nf(open.reduce((a, f) => a + (f.excess_kwh ?? 0), 0))} kWh excess`, 'bad', <AlertTriangle size={15} />)}
-      {card('Visits due in 7 days', nf(dueWeek.length), 'within DISCO reading window ±2 days', dueWeek.length ? 'bad' : 'ok')}
+      {card('Resolved on next bill', nf(cases.length - open.length), 'back within criteria +10%', 'ok', <CheckCircle2 size={15} />)}
+      {card('Visits due in 7 days', nf(dueWeek.length), 'DISCO reading date ±2 days', dueWeek.length ? 'bad' : 'ok')}
     </div>
-    <div className="hb-subtabs">{['All', ...SUBS].map(s => { const c = s === 'All' ? open.length : open.filter(f => f.sub_category === s).length; return <button key={s} type="button" className={(sub === s ? 'on ' : '') + (s === 'All' ? '' : isActual(s) ? 'a' : 'b')} onClick={() => setSub(s)}>{s === 'All' ? 'All reasons' : s}<b>{c}</b></button>; })}</div>
-    <div className="hb-bar"><span style={{ marginLeft: 0 }}>Open cases first, sorted by visit date. Visit window = site's next DISCO reading date ±2 days.</span>
-      <button type="button" className="primary" style={{ marginLeft: 'auto' }} disabled={!list.length} onClick={() => { const m = list[0]?.billing_month.slice(0, 7) ?? ''; void exportExcel(region, m, asRows(list.filter(f => f.billing_month.slice(0, 7) === m)), fmap, `Visit_Plan_${region.replace('Central-', 'C')}_${m}.xlsx`); }}><Download size={16} /> Export</button></div>
+    <div className="hb-subtabs">{['All', 'Pending RCA', ...SUBS].map(s => { const c = s === 'All' ? open.length : open.filter(x => reason(x) === s).length; return <button key={s} type="button" className={(sub === s ? 'on ' : '') + (s === 'All' || s === 'Pending RCA' ? '' : isActual(s) ? 'a' : 'b')} onClick={() => setSub(s)}>{s === 'All' ? 'All high bills' : s}<b>{c}</b></button>; })}</div>
+    <div className="hb-bar"><span style={{ marginLeft: 0 }}>Field staff visit each site inside its window: the site's next DISCO meter-reading date ±2 days. Open cases first, earliest visit first.</span>
+      <button type="button" className="primary" style={{ marginLeft: 'auto' }} disabled={!exportRows.length} onClick={() => void exportExcel(region, month, exportRows, fmap, `Visit_Plan_${region.replace('Central-', 'C')}_${month}.xlsx`)}><Download size={16} /> Export</button></div>
     <div className="hb-table"><table><thead><tr><th>Site</th><th>Grid</th><th>Team Lead</th><th>Reason</th><th>Excess kWh</th><th>Visit window</th><th>Next bill</th></tr></thead>
-      <tbody>{list.map(f => { const nb = nextBill(f), ok = resolved(f), t = visit(f); return <tr key={findingKey(f)} title={f.remarks ?? ''}>
-        <td><b>{f.site_id}</b></td><td>{f.grid}</td><td>{f.team_leader}</td><td><span className={'hb-tag ' + (isActual(f.sub_category ?? '') ? 'ok' : 'pend')}>{f.sub_category}{f.meter_fault_type ? ' · ' + f.meter_fault_type : ''}</span></td>
-        <td className="bad">{nf(f.excess_kwh)}</td><td>{ok ? '—' : t == null ? 'Reading day unknown' : win(t)}</td>
+      <tbody>{list.map(c => { const nb = nextBill(c), ok = resolved(c), t = visit(c), r = reason(c); return <tr key={c.id + c.month} title={c.f?.remarks ?? ''}>
+        <td><b>{c.id}</b></td><td>{c.grid}</td><td>{c.tl}</td><td><span className={'hb-tag ' + (!c.f?.sub_category ? 'info' : isActual(r) ? 'ok' : 'pend')}>{r}{c.f?.meter_fault_type ? ' · ' + c.f.meter_fault_type : ''}</span></td>
+        <td className="bad">{nf(c.excess)}</td><td className={!ok && t != null && t - 2 * DAY <= now + 7 * DAY ? 'bad' : ''}>{ok ? '—' : t == null ? 'Reading day unknown' : win(t)}</td>
         <td className={nb == null ? '' : ok ? 'ok' : 'bad'}>{nb == null ? 'Awaited' : ok ? 'Resolved · ' + nf(nb) : 'Still high · ' + nf(nb)}</td></tr>; })}
-        {!list.length && <tr><td colSpan={7} className="hb-empty">No cases yet. Cases appear here after the sub-region imports its RCA.</td></tr>}</tbody></table></div>
+        {!list.length && <tr><td colSpan={7} className="hb-empty">No high bills in this list.</td></tr>}</tbody></table></div>
   </div>;
 }
 
