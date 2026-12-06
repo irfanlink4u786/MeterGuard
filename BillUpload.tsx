@@ -44,7 +44,7 @@ export function fromBill(f: BillFields): Form {
   };
 }
 
-export default function BillUpload({ client, region, sites, cycles, onSaved }: { client: SupabaseClient; region: string; sites: BillSite[]; cycles: BillCycle[]; onSaved: () => void }) {
+export default function BillUpload({ client, region, sites, cycles, onSaved, uploadOnly }: { client: SupabaseClient; region: string; sites: BillSite[]; cycles: BillCycle[]; onSaved: () => void; uploadOnly?: boolean }) {
   const [search, setSearch] = useState('');
   const [siteId, setSiteId] = useState('');
   const [file, setFile] = useState<File | null>(null);
@@ -258,8 +258,8 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
   }
 
   return <div className="mg-bill">
-    <VisitPlan client={client} region={region} sites={sites} cycles={cycles} accounts={accounts} />
-    <BillsDue region={region} sites={sites} cycles={cycles} accounts={accounts} siteDisco={siteDisco} />
+    {!uploadOnly && <VisitPlan client={client} region={region} sites={sites} cycles={cycles} accounts={accounts} />}
+    {!uploadOnly && <BillsDue region={region} sites={sites} cycles={cycles} accounts={accounts} siteDisco={siteDisco} />}
     <section className="mg-reading-panel mg-bill-upload">
       <div className="mg-section-title"><UploadCloud size={20} /> DISCO Bill Upload</div>
       <div className="mg-upload-switch" role="tablist" aria-label="Upload type">
@@ -315,7 +315,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
       </>}
     </section>
 
-    <CorporateImport client={client} region={region} sites={sites} cycles={cycles} onSaved={onSaved} />
+    {!uploadOnly && <CorporateImport client={client} region={region} sites={sites} cycles={cycles} onSaved={onSaved} />}
 
     <section className="mg-reading-panel">
       <div className="mg-section-title"><FileText size={19} /> Recorded DISCO Bills — {region} · {nf(cycles.length)}</div>
