@@ -5,6 +5,7 @@ import { readBillPdf, openBillPdf, accountKey, type BillFields } from './billPdf
 import { unzipSync } from 'fflate';
 import BillsDue from './BillsDue';
 import VisitPlan from './VisitPlan';
+import CorporateImport from './CorporateImport';
 
 type Bill = BillFields & { ocr: boolean };
 type BulkItem = { file: File; page?: number; pages?: number; site?: BillSite; matchedBy?: string; status: 'waiting' | 'reading' | 'saved' | 'review' | 'error'; text: string; bill?: Bill };
@@ -301,6 +302,8 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
             <td>{(x.status === 'review' || x.status === 'error') && <button type="button" className="photo-btn" disabled={bulkRunning} onClick={() => { setReviewing(x); choose(x.file, x.bill ? { bill: x.bill, site: x.site, page: x.page } : undefined); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>Review</button>}</td></tr>)}</tbody></table></div>
       </>}
     </section>
+
+    <CorporateImport client={client} region={region} sites={sites} cycles={cycles} onSaved={onSaved} />
 
     <section className="mg-reading-panel">
       <div className="mg-section-title"><FileText size={19} /> Bills recorded in {region} · {nf(cycles.length)}</div>
