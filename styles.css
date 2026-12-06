@@ -270,3 +270,35 @@ select:focus,input:focus,textarea:focus{border-color:#a32ab5;box-shadow:0 0 0 3p
 .mg-visit .btn{display:inline-flex;align-items:center;gap:6px}
 .mg-visit-now td{background:#fff7ed}
 .mg-visit-flag{color:#c2410c!important;font-weight:800!important}
+
+/* Welcome page — same look as the Central Field Operations (Power Resiliency) app */
+.mg-welcome{position:relative;isolation:isolate;min-height:calc(100vh - 32px);margin:16px;border-radius:24px;overflow:hidden;background:#073b34;color:#fff;padding:clamp(20px,3vw,48px);display:flex;flex-direction:column;justify-content:center;gap:clamp(20px,3.5vh,36px);box-shadow:0 24px 65px rgba(10,64,55,.2);font-family:inherit}
+.mg-welcome-bg{position:absolute;inset:0;z-index:-2;background:linear-gradient(115deg,rgba(2,45,37,.92),rgba(3,53,47,.57) 52%,rgba(2,38,42,.67)),url(/brand/power-bg.jpg) center/cover}
+.mg-welcome::before{content:"";position:absolute;inset:0;z-index:-1;background:radial-gradient(ellipse at 20% 25%,rgba(18,140,98,.28),transparent 58%)}
+.mg-welcome-tech{position:absolute;right:0;top:0;width:min(47%,750px);height:100%;object-fit:cover;object-position:48% center;opacity:.88;z-index:0;pointer-events:none;-webkit-mask-image:linear-gradient(to right,transparent 0%,rgba(0,0,0,.7) 25%,#000 55%);mask-image:linear-gradient(to right,transparent 0%,rgba(0,0,0,.7) 25%,#000 55%)}
+.mg-welcome>*:not(.mg-welcome-bg):not(.mg-welcome-tech){position:relative;z-index:2}
+.mg-welcome-top{display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap}
+.mg-welcome-brand{font-size:26px;font-weight:950;letter-spacing:-1px;color:#51ee8c;line-height:1.1}
+.mg-welcome-brand span{color:#e3bb49}
+.mg-welcome-brand small{display:block;font-size:10px;color:#d6f8e5;letter-spacing:2px;font-weight:800;margin-top:3px}
+.mg-welcome-out{display:inline-flex;align-items:center;gap:7px;border:1px solid #ffffff66;background:rgba(4,46,40,.88);border-radius:10px;color:#fff;padding:9px 15px;cursor:pointer;font-weight:700;backdrop-filter:blur(4px)}
+.mg-welcome-hero{text-align:center;margin:0 auto;max-width:880px}
+.mg-welcome-eyebrow{font-size:12px;font-weight:850;letter-spacing:3px;color:#e4c76a;margin-bottom:9px}
+.mg-welcome-hero h1{font-size:clamp(39px,5vw,75px);line-height:1.05;letter-spacing:-2px;margin:0 0 12px;color:#fff;text-shadow:0 4px 25px #002c29}
+.mg-welcome-hero h1 span{color:#ffd55b}
+.mg-welcome-hero p{font-size:clamp(14px,1.5vw,19px);color:#e7f5ef;margin:0}
+.mg-welcome-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(12px,1.5vw,22px);width:100%;max-width:1280px;margin:0 auto}
+.mg-welcome-card{background:linear-gradient(155deg,rgba(135,91,7,.94),rgba(63,45,6,.94) 66%,rgba(175,117,13,.94));color:#fff;border:2px solid #f3ca54;border-radius:20px;padding:clamp(18px,2.2vw,30px) 16px;min-height:190px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;cursor:pointer;box-shadow:0 8px 35px rgba(0,0,0,.25),inset 0 1px 12px rgba(255,211,76,.2);transition:transform .15s,box-shadow .15s;font:inherit}
+.mg-welcome-card:hover{transform:translateY(-3px);box-shadow:0 14px 40px rgba(0,0,0,.32),inset 0 1px 12px rgba(255,211,76,.3)}
+.mg-welcome-card:focus-visible{outline:3px solid #ffdf84;outline-offset:3px}
+.mg-wc-num{color:#ffd45a;font-weight:900;font-size:26px}
+.mg-welcome-card strong{font-size:clamp(30px,3vw,42px);line-height:1;font-weight:900}
+.mg-welcome-card strong span{display:block;color:#ffdf84;font-size:clamp(15px,1.4vw,19px);font-weight:800;margin-top:6px}
+.mg-wc-stats{font-size:13px;color:#f7e5b6}
+.mg-wc-stats b{color:#fff;font-size:15px}
+.mg-wc-go{display:grid;place-items:center;border:1px solid #ffd45a;border-radius:40px;width:34px;height:34px;color:#ffdf84}
+.mg-welcome-foot{text-align:center;font-size:13px;color:#d7f4e8}
+.mg-welcome-foot button{background:none;border:0;color:#ffd55b;font-weight:800;text-decoration:underline;cursor:pointer;font:inherit}
+.mg-welcome-regions{text-align:center;font-size:12px;color:#d7f4e8;letter-spacing:1px}
+@media (max-width:900px){.mg-welcome-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.mg-welcome-tech{opacity:.35;width:100%}}
+@media (max-width:520px){.mg-welcome{margin:0;border-radius:0;min-height:100vh;padding:18px 14px}.mg-welcome-card{min-height:150px;padding:16px 10px}.mg-welcome-card strong{font-size:30px}.mg-wc-num{font-size:20px}.mg-welcome-regions{display:none}}
