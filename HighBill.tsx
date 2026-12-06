@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, TrendingDown, TrendingUp, UploadCloud } from 'lucide-react';
 import { readTable } from './CorporateImport';
-import { nextOnDay, useReadingDays } from './readingDates';
+import { dayIn, useReadingDays } from './readingDates';
 
 // One monthly loop: Overview -> High Bill Review (sub-region findings, Excel) -> Field Cases -> closed on next bill.
 
@@ -64,8 +64,8 @@ export function useHighBill(client: SupabaseClient, region: string) {
       const ids = [...new Set([...rows.map(r => uuid.get(r.site_id)), ...findings.map(f => uuid.get(f.site_id))].filter((x): x is string => !!x))], cycles: { site_id: string; reading_date: string | null }[] = [];
       const chunks: string[][] = []; for (let k = 0; k < ids.length; k += 150) chunks.push(ids.slice(k, k + 150));
       for (const part of await Promise.all(chunks.map(c => pages<{ site_id: string; reading_date: string | null }>((a, b) => client.from('meter_billing_cycles').select('site_id,reading_date').in('site_id', c).range(a, b))))) cycles.push(...part);
-      // Field readings of the current month (1st and 2nd visit).
-      const monthStart = new Date(Date.UTC(new Date().getUTCFullYear(), new Date(Date.now() + 5 * 3600e3).getUTCMonth(), 1) - 5 * 3600e3).toISOString();
+      // Field readings of the last 9 months: visits per month, and which high bills were never visited.
+      const monthStart = (() => { const d = new Date(Date.now() + 5 * 3600e3); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 8, 1) - 5 * 3600e3).toISOString(); })();
       const visits: { site_id: string; reading_at: string }[] = [];
       for (const part of await Promise.all(chunks.map(c => pages<{ site_id: string; reading_at: string }>((a, b) => client.from('meter_readings').select('site_id,reading_at').in('site_id', c).gte('reading_at', monthStart).order('reading_at').range(a, b))))) visits.push(...part);
       setState({ visits, uuid, cycles, loading: false, error: '', bills, crit, findings, tableMissing });
@@ -305,51 +305,81 @@ export function HighBillReview({ client, hb, region }: { client: SupabaseClient;
 
 export function FieldCases({ client, hb, region }: { client: SupabaseClient; hb: HB; region: string }) {
   const [sub, setSub] = useState<string>('All');
+  const nowMonth = new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 7);
+  const [vm, setVm] = useState(nowMonth);
   const readingDay = useReadingDays(client, region, hb.cycles);
-  const rows = useMemo(() => hb.latest ? hb.siteMonth(hb.latest).filter(r => r.flagged) : [], [hb]);
-  if (hb.loading) return <p className="hb-note">Loading…</p>;
-  const now = Date.now(), DAY = 864e5, month = hb.latest;
-  const fmap = new Map(hb.findings.map(f => [findingKey(f), f]));
   const nextOf = (m: string) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo, 1)).toISOString().slice(0, 7); };
-  // Every high bill of the latest month (with or without RCA) plus earlier RCA cases still open.
-  type Case = { id: string; grid: string; tl: string; month: string; excess: number; criteria: number | null; f?: Finding };
-  const cases: Case[] = rows.map(r => ({ id: r.id, grid: r.grid, tl: r.tl, month, excess: r.excess, criteria: r.criteria, f: fmap.get(r.id + '|' + month) }));
-  for (const f of hb.findings) if (f.sub_category && f.billing_month.slice(0, 7) < month && !cases.some(c => c.id === f.site_id)) cases.push({ id: f.site_id, grid: f.grid ?? '', tl: f.team_leader ?? '', month: f.billing_month.slice(0, 7), excess: f.excess_kwh ?? 0, criteria: f.criteria_kwh, f });
-  const nextBill = (c: Case) => hb.bills.get(c.id)?.m[nextOf(c.month)] ?? null;
-  const resolved = (c: Case) => { const nb = nextBill(c); return nb != null && c.criteria != null && nb <= c.criteria * FLAG; };
-  const visit = (c: Case) => { const id = hb.uuid.get(c.id), rd = id ? readingDay(id) : null; return rd ? nextOnDay(rd.day, now, 2) : null; };
-  const win = (t: number) => { const d = (x: number) => new Date(x + 5 * 3600e3).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' }); return `${d(t - 2 * DAY)} – ${d(t + 2 * DAY)}`; };
+  const visitMonths = useMemo(() => { const out: string[] = []; let m = nextOf(nowMonth); for (let k = 0; k < 8; k++) { out.push(m); m = prevMonth(m); } return out; }, [nowMonth]);
+  const flaggedBy = useMemo(() => new Map(hb.months.slice(-9).map(m => [m, hb.siteMonth(m).filter(r => r.flagged)])), [hb]);
+  if (hb.loading) return <p className="hb-note">Loading…</p>;
+  const now = Date.now(), DAY = 864e5, PKT = 5 * 3600e3;
+  const bm = prevMonth(vm); // the bills reviewed in visit month vm: last month's bills
+  const monthOf = (t: number) => new Date(t + PKT).toISOString().slice(0, 7);
+  const fmap = new Map(hb.findings.map(f => [findingKey(f), f]));
+  const visitsBy = new Map<string, number[]>(); for (const v of hb.visits) { const a = visitsBy.get(v.site_id) ?? []; a.push(Date.parse(v.reading_at)); visitsBy.set(v.site_id, a); }
+  for (const a of visitsBy.values()) a.sort((x, y) => x - y);
+  const visitsIn = (code: string, from: string, to: string) => { const id = hb.uuid.get(code); return id ? (visitsBy.get(id) ?? []).filter(t => { const m = monthOf(t); return m >= from && m <= to; }) : []; };
+  const nextBill = (code: string, m: string) => hb.bills.get(code)?.m[nextOf(m)] ?? null;
+  const isResolved = (code: string, m: string, crit: number | null) => { const nb = nextBill(code, m); return nb != null && crit != null && nb <= crit * FLAG; };
+
+  // High bills of last month, plus older high bills that were never visited in their visit month and are not yet back
+  // within criteria: they carry over month after month until a field visit is done.
+  type Case = { id: string; grid: string; tl: string; month: string; excess: number; criteria: number | null; f?: Finding; carriedFrom?: string; alsoHigh: string[] };
+  const cases = new Map<string, Case>();
+  for (const r of flaggedBy.get(bm) ?? []) cases.set(r.id, { id: r.id, grid: r.grid, tl: r.tl, month: bm, excess: r.excess, criteria: r.criteria, f: fmap.get(r.id + '|' + bm), alsoHigh: [] });
+  const older: { id: string; grid: string; tl: string; month: string; excess: number; criteria: number | null }[] = [];
+  for (const [m, list] of flaggedBy) if (m < bm) for (const r of list) older.push({ id: r.id, grid: r.grid, tl: r.tl, month: m, excess: r.excess, criteria: r.criteria });
+  for (const f of hb.findings) { const m = f.billing_month.slice(0, 7); if (f.sub_category && m < bm && !older.some(o => o.id === f.site_id && o.month === m)) older.push({ id: f.site_id, grid: f.grid ?? '', tl: f.team_leader ?? '', month: m, excess: f.excess_kwh ?? 0, criteria: f.criteria_kwh }); }
+  older.sort((a, b) => b.month.localeCompare(a.month));
+  for (const o of older) {
+    const planned = nextOf(o.month);
+    if (visitsIn(o.id, planned, prevMonth(vm)).length) continue;        // visited in its own month (or since)
+    if (isResolved(o.id, o.month, o.criteria)) continue;               // next bill back within criteria
+    const have = cases.get(o.id);
+    if (have) { if (!have.alsoHigh.includes(o.month)) have.alsoHigh.push(o.month); if (!have.carriedFrom || planned < have.carriedFrom) have.carriedFrom = have.month === bm ? have.carriedFrom ?? planned : planned; continue; }
+    cases.set(o.id, { ...o, f: fmap.get(o.id + '|' + o.month), carriedFrom: planned, alsoHigh: [] });
+  }
+  const all = [...cases.values()];
+  const resolved = (c: Case) => isResolved(c.id, c.month, c.criteria);
+  const visit = (c: Case) => { const id = hb.uuid.get(c.id), rd = id ? readingDay(id) : null; if (!rd) return null; const [y, mo] = vm.split('-').map(Number); return dayIn(y, mo - 1, rd.day); };
+  const win = (t: number) => { const d = (x: number) => new Date(x + PKT).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' }); return `${d(t - 2 * DAY)} – ${d(t + 2 * DAY)}`; };
   const reason = (c: Case) => c.f?.sub_category ?? 'Pending RCA';
   const lastRead = new Map<string, number>(); for (const x of hb.cycles) if (x.reading_date) { const t = Date.parse(x.reading_date); if (t > (lastRead.get(x.site_id) ?? 0)) lastRead.set(x.site_id, t); }
-  const visitsBy = new Map<string, number[]>(); for (const v of hb.visits) { const a = visitsBy.get(v.site_id) ?? []; a.push(Date.parse(v.reading_at)); visitsBy.set(v.site_id, a); }
-  const dt = (t: number | null | undefined) => t == null ? '—' : new Date(t + 5 * 3600e3).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit', timeZone: 'UTC' });
-  const vis = (c: Case, k: number) => { const id = hb.uuid.get(c.id); return id ? (visitsBy.get(id) ?? []).sort((a, b) => a - b)[k] ?? null : null; };
-  const open = cases.filter(c => !resolved(c));
-  const dueWeek = open.filter(c => { const t = visit(c); return t != null && t - 2 * DAY <= now + 7 * DAY; });
-  const list = (sub === 'All' ? cases : cases.filter(c => reason(c) === sub)).sort((a, b) => Number(resolved(a)) - Number(resolved(b)) || (visit(a) ?? 9e15) - (visit(b) ?? 9e15) || b.excess - a.excess);
-  const n = (cat: string) => cases.filter(c => c.f?.category === cat).length;
-  const curMon = new Date(now + 5 * 3600e3).toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' });
-  const rca = cases.filter(c => c.f?.sub_category).length;
-  const exportRows: SiteMonth[] = list.filter(c => c.month === month).map(c => ({ id: c.id, grid: c.grid, tl: c.tl, kwh: hb.bills.get(c.id)?.m[month] ?? 0, last: null, change: null, criteria: c.criteria, basis: '', excess: c.excess, flagged: true }));
+  const dt = (t: number | null | undefined) => t == null ? '—' : new Date(t + PKT).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit', timeZone: 'UTC' });
+  const vis = (c: Case, k: number) => visitsIn(c.id, vm, vm)[k] ?? null;
+  const open = all.filter(c => !resolved(c));
+  const visited = all.filter(c => vis(c, 0) != null);
+  const carried = all.filter(c => c.carriedFrom && c.month !== bm);
+  const missed = vm <= nowMonth ? open.filter(c => vis(c, 0) == null && (() => { const t = visit(c); return vm < nowMonth || (t != null && t + 2 * DAY < now); })()) : [];
+  const dueWeek = vm === nowMonth || vm === nextOf(nowMonth) ? open.filter(c => { const t = visit(c); return vis(c, 0) == null && t != null && t + 2 * DAY >= now && t - 2 * DAY <= now + 7 * DAY; }) : [];
+  const list = (sub === 'All' ? all : sub === 'Carried over' ? carried : all.filter(c => reason(c) === sub)).sort((a, b) => Number(resolved(a)) - Number(resolved(b)) || (visit(a) ?? 9e15) - (visit(b) ?? 9e15) || b.excess - a.excess);
+  const n = (cat: string) => all.filter(c => c.f?.category === cat).length;
+  const vmShort = monthLabel(vm).slice(0, 3);
+  const rca = all.filter(c => c.f?.sub_category).length;
+  const exportRows: SiteMonth[] = list.map(c => ({ id: c.id, grid: c.grid, tl: c.tl, kwh: hb.bills.get(c.id)?.m[c.month] ?? 0, last: null, change: null, criteria: c.criteria, basis: c.carriedFrom && c.month !== bm ? 'Carried from ' + monthLabel(c.carriedFrom) : '', excess: c.excess, flagged: true }));
   return <div className="hb">
+    <div className="hb-bar"><label>Visit month <select value={vm} onChange={e => { setVm(e.target.value); setSub('All'); }}>{visitMonths.map(m => <option key={m} value={m}>{monthLabel(m)}{m === nowMonth ? ' (this month)' : ''}</option>)}</select></label>
+      <span>Visits in <b>{monthLabel(vm)}</b> for the <b>{monthLabel(bm)}</b> high bills, plus older high bills not visited in their month (carried over).</span></div>
     <div className="hb-kpis">
-      {card('High bills · ' + monthLabel(month), nf(cases.length), `${nf(cases.reduce((a, c) => a + c.excess, 0))} kWh above criteria`, 'bad', <AlertTriangle size={15} />)}
-      {card('RCA given', `${nf(rca)} / ${nf(cases.length)}`, `${nf(cases.length - rca)} pending from sub-region`, rca === cases.length ? 'ok' : 'neutral')}
-      {card('As per Actual', nf(n('As per Actual')), 'billed = meter reading', 'info')}
-      {card('High Billing', nf(n('High Billing')), 'bill ≠ real consumption', 'info')}
-      {card('Resolved on next bill', nf(cases.length - open.length), 'back within criteria +10%', 'ok', <CheckCircle2 size={15} />)}
+      {card('Sites to visit · ' + monthLabel(vm), nf(all.length), `${nf(all.length - carried.length)} high bills of ${monthLabel(bm)} + ${nf(carried.length)} carried over`, 'bad', <AlertTriangle size={15} />)}
+      {card('Visited in ' + vmShort, `${nf(visited.length)} / ${nf(all.length)}`, `${nf(missed.length)} window passed, not visited — carry to ${monthLabel(nextOf(vm))}`, visited.length === all.length ? 'ok' : 'neutral')}
+      {card('RCA given', `${nf(rca)} / ${nf(all.length)}`, `As per Actual ${nf(n('As per Actual'))} · High Billing ${nf(n('High Billing'))}`, rca === all.length ? 'ok' : 'neutral')}
+      {card('Resolved on next bill', nf(all.length - open.length), 'back within criteria +10%', 'ok', <CheckCircle2 size={15} />)}
       {card('Visits due in 7 days', nf(dueWeek.length), 'DISCO reading date ±2 days', dueWeek.length ? 'bad' : 'ok')}
     </div>
-    <div className="hb-subtabs">{['All', 'Pending RCA', ...SUBS].map(s => { const c = s === 'All' ? open.length : open.filter(x => reason(x) === s).length; return <button key={s} type="button" className={(sub === s ? 'on ' : '') + (s === 'All' || s === 'Pending RCA' ? '' : isActual(s) ? 'a' : 'b')} onClick={() => setSub(s)}>{s === 'All' ? 'All high bills' : s}<b>{c}</b></button>; })}</div>
-    <div className="hb-bar"><span style={{ marginLeft: 0 }}>Field staff visit each site inside its window: the site's next DISCO meter-reading date ±2 days. Open cases first, earliest visit first.</span>
-      <button type="button" className="primary" style={{ marginLeft: 'auto' }} disabled={!exportRows.length} onClick={() => void exportExcel(region, month, exportRows, fmap, `Visit_Plan_${region.replace('Central-', 'C')}_${month}.xlsx`)}><Download size={16} /> Export</button></div>
-    <div className="hb-table"><table><thead><tr><th>Site</th><th>Grid</th><th>Team Lead</th><th>Reason</th><th>Excess kWh</th><th>Last bill reading</th><th>1st visit ({curMon})</th><th>2nd visit ({curMon})</th><th>Visit window</th><th>Next bill expected</th><th>Next bill</th></tr></thead>
-      <tbody>{list.map(c => { const nb = nextBill(c), ok = resolved(c), t = visit(c), r = reason(c); return <tr key={c.id + c.month} title={c.f?.remarks ?? ''}>
-        <td><b>{c.id}</b></td><td>{c.grid}</td><td>{c.tl}</td><td><span className={'hb-tag ' + (!c.f?.sub_category ? 'info' : isActual(r) ? 'ok' : 'pend')}>{r}{c.f?.meter_fault_type ? ' · ' + c.f.meter_fault_type : ''}</span></td>
-        <td className="bad">{nf(c.excess)}</td><td>{dt(lastRead.get(hb.uuid.get(c.id) ?? ''))}</td><td className={vis(c, 0) ? 'ok' : ''}>{vis(c, 0) ? dt(vis(c, 0)) : 'Not done'}</td><td className={vis(c, 1) ? 'ok' : ''}>{vis(c, 1) ? dt(vis(c, 1)) : 'Not done'}</td>
-        <td className={!ok && t != null && t - 2 * DAY <= now + 7 * DAY ? 'bad' : ''}>{ok ? '—' : t == null ? 'Reading day unknown' : win(t)}</td><td>{t == null ? '—' : <>{dt(t + 5 * DAY)}<small>read {dt(t)}</small></>}</td>
+    <div className="hb-subtabs">{['All', 'Carried over', 'Pending RCA', ...SUBS].map(s => { const c = s === 'All' ? open.length : s === 'Carried over' ? carried.length : open.filter(x => reason(x) === s).length; return <button key={s} type="button" className={(sub === s ? 'on ' : '') + (['All', 'Pending RCA', 'Carried over'].includes(s) ? '' : isActual(s) ? 'a' : 'b')} onClick={() => setSub(s)}>{s === 'All' ? 'All sites' : s}<b>{c}</b></button>; })}</div>
+    <div className="hb-bar"><span style={{ marginLeft: 0 }}>Field staff visit each site inside its window: the DISCO meter-reading date in {monthLabel(vm)} ±2 days. A site not visited in its month moves to the next month's plan until it is visited or its next bill is back within criteria.</span>
+      <button type="button" className="primary" style={{ marginLeft: 'auto' }} disabled={!exportRows.length} onClick={() => void exportExcel(region, bm, exportRows, fmap, `Visit_Plan_${region.replace('Central-', 'C')}_${vm}.xlsx`)}><Download size={16} /> Export</button></div>
+    <div className="hb-table"><table><thead><tr><th>Site</th><th>Grid</th><th>Team Lead</th><th>High bill</th><th>Reason</th><th>Excess kWh</th><th>Last bill reading</th><th>1st visit ({vmShort})</th><th>2nd visit ({vmShort})</th><th>Visit window</th><th>Next bill expected</th><th>Next bill</th></tr></thead>
+      <tbody>{list.map(c => { const nb = nextBill(c.id, c.month), ok = resolved(c), t = visit(c), r = reason(c), v1 = vis(c, 0), late = !ok && !v1 && t != null && (vm < nowMonth || t + 2 * DAY < now); return <tr key={c.id + c.month} title={c.f?.remarks ?? ''}>
+        <td><b>{c.id}</b></td><td>{c.grid}</td><td>{c.tl}</td>
+        <td>{monthLabel(c.month)}{c.carriedFrom && c.month !== bm ? <small className="hb-carry">Carried over · not visited in {monthLabel(c.carriedFrom)}</small> : c.alsoHigh.length ? <small className="hb-carry">Also high {c.alsoHigh.map(monthLabel).join(', ')}, not visited</small> : null}</td>
+        <td><span className={'hb-tag ' + (!c.f?.sub_category ? 'info' : isActual(r) ? 'ok' : 'pend')}>{r}{c.f?.meter_fault_type ? ' · ' + c.f.meter_fault_type : ''}</span></td>
+        <td className="bad">{nf(c.excess)}</td><td>{dt(lastRead.get(hb.uuid.get(c.id) ?? ''))}</td>
+        <td className={v1 ? 'ok' : late ? 'bad' : ''}>{v1 ? dt(v1) : late ? 'Missed → ' + monthLabel(nextOf(vm)).slice(0, 3) : 'Not done'}</td><td className={vis(c, 1) ? 'ok' : ''}>{vis(c, 1) ? dt(vis(c, 1)) : 'Not done'}</td>
+        <td className={!ok && !v1 && t != null && t - 2 * DAY <= now + 7 * DAY && t + 2 * DAY >= now ? 'bad' : ''}>{ok ? '—' : t == null ? 'Reading day unknown' : win(t)}</td><td>{t == null ? '—' : <>{dt(t + 5 * DAY)}<small>read {dt(t)}</small></>}</td>
         <td className={nb == null ? '' : ok ? 'ok' : 'bad'}>{nb == null ? 'Awaited' : ok ? 'Resolved · ' + nf(nb) : 'Still high · ' + nf(nb)}</td></tr>; })}
-        {!list.length && <tr><td colSpan={11} className="hb-empty">No high bills in this list.</td></tr>}</tbody></table></div>
+        {!list.length && <tr><td colSpan={12} className="hb-empty">No sites to visit in this list.</td></tr>}</tbody></table></div>
   </div>;
 }
 

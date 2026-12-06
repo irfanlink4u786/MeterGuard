@@ -423,3 +423,4 @@ th{background:#f4f8f6;color:#46695c}
 .mg-fetch-current td{background:#fff8e1}
 .mg-fetch .mg-due-tools .primary{display:inline-flex;gap:6px;align-items:center}
 .mg-fetch .mg-due-tools .primary:disabled{opacity:.5;cursor:not-allowed}
+.hb-carry{display:block;color:#b45309;font-weight:600;font-size:11px;margin-top:2px}
