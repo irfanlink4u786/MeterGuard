@@ -58,6 +58,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
   const [bulkRunning, setBulkRunning] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [reviewing, setReviewing] = useState<BulkItem | null>(null);
+  const [uploadMode, setUploadMode] = useState<'single' | 'bulk'>('bulk');
   const [siteDisco, setSiteDisco] = useState<Map<string, string | null>>(() => new Map());
 
   // DISCO accounts (consumer ID / reference no.) of the sites this user can see: used to match merged bills to sites.
@@ -173,7 +174,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
     try {
       const summary = await storeBill(site, file, form);
       setNote({ kind: 'ok', text: `Saved: site ${site.site_code}, ${summary}. Field readings for this site now start from this bill reading.` });
-      setBulk(q => q.map(x => x === reviewing ? { ...x, status: 'saved', text: summary } : x)); setReviewing(null);
+      setBulk(q => q.map(x => x === reviewing ? { ...x, status: 'saved', text: summary } : x)); if (reviewing) setUploadMode('bulk'); setReviewing(null);
       setFile(null); if (preview) URL.revokeObjectURL(preview); setPreview(''); setForm(blank);
       onSaved();
     } catch (err) { setNote({ kind: 'err', text: err instanceof Error ? err.message : String(err) }); }
@@ -254,8 +255,14 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
   return <div className="mg-bill">
     <VisitPlan client={client} region={region} sites={sites} cycles={cycles} accounts={accounts} />
     <BillsDue region={region} sites={sites} cycles={cycles} accounts={accounts} siteDisco={siteDisco} />
-    <section className="mg-reading-panel">
-      <div className="mg-section-title"><FileText size={20} /> DISCO Bill Upload — Single Bill</div>
+    <section className="mg-reading-panel mg-bill-upload">
+      <div className="mg-section-title"><UploadCloud size={20} /> DISCO Bill Upload</div>
+      <div className="mg-upload-switch" role="tablist" aria-label="Upload type">
+        <button type="button" role="tab" aria-selected={uploadMode === 'single'} className={uploadMode === 'single' ? 'on' : ''} onClick={() => setUploadMode('single')}><FileText size={16} /> Single bill</button>
+        <button type="button" role="tab" aria-selected={uploadMode === 'bulk'} className={uploadMode === 'bulk' ? 'on' : ''} onClick={() => setUploadMode('bulk')}><UploadCloud size={16} /> Bulk — PDFs, ZIP or merged file{bulk.length ? ` (${bulk.length})` : ''}</button>
+      </div>
+      {uploadMode === 'single' && <>
+      {reviewing && <button type="button" className="link-btn mg-upload-back" onClick={() => setUploadMode('bulk')}>← Back to bulk results</button>}
       <p>Choose the site and its electricity bill. The app reads the <b>meter reading date</b> and <b>total register</b> (or peak and off-peak) from the bill, plus MF, units and reference number. Check the values, then save. The bill reading becomes the site's starting reading for the next field visits.</p>
       <form onSubmit={save} className="mg-bill-grid">
         <div className="mg-bill-left">
@@ -288,10 +295,9 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
           <button className="primary full" disabled={saving || reading}>{saving ? 'Saving…' : 'Save bill reading'}</button>
         </div>
       </form>
-    </section>
+      </>}
 
-    <section className="mg-reading-panel">
-      <div className="mg-section-title"><UploadCloud size={19} /> DISCO Bill Upload — Bulk (PDF, ZIP or Merged File)</div>
+      {uploadMode === 'bulk' && <>
       <p>Choose the bill PDFs for {region}, a <b>.zip</b> of them, or a <b>merged PDF</b> with one bill on each page (e.g. LESCO's merged bills). Each bill is matched to its site by the <b>consumer ID or reference number</b> printed on it, or by the site ID in the file name. A bill not yet linked waits for review: pick its site once and the app remembers it for every later month. A bill is saved automatically only when its reading date is found and present − previous × MF matches the units printed on it; every other bill stays below for you to review. Scanned bills take about 7–10 seconds each, so keep this page open.</p>
       <label className={'btn mg-bill-bulk-btn' + (bulkRunning ? ' disabled' : '')}><UploadCloud size={16} /> {bulkRunning ? 'Reading bills…' : 'Choose bill PDFs or a .zip'}
         <input type="file" accept="application/pdf,.pdf,.zip,application/zip,application/x-zip-compressed" multiple hidden disabled={bulkRunning} onChange={e => { const fs = [...(e.target.files ?? [])]; e.target.value = ''; if (fs.length) runBulk(fs); }} /></label>
@@ -299,7 +305,8 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
         <div className="mg-bill-bulk-stats"><span><b>{bulk.length}</b> bills</span><span className="ok"><b>{bulkCount('saved')}</b> saved</span><span className="warn"><b>{bulkCount('review')}</b> to review</span><span className="err"><b>{bulkCount('error')}</b> failed</span><span><b>{bulkCount('waiting') + bulkCount('reading')}</b> remaining</span></div>
         <div className="table-wrap"><table className="mg-bill-table"><thead><tr><th>File</th><th>Site</th><th>Status</th><th>Result</th><th /></tr></thead>
           <tbody>{bulk.map((x, i) => <tr key={i} className={'bulk-' + x.status}><td>{x.file.name}{x.page ? <small> · bill {x.page} of {x.pages}</small> : null}</td><td>{x.site?.site_code ?? '—'}{x.matchedBy ? <small>by {x.matchedBy}</small> : null}</td><td><span className={'mg-bill-tag ' + x.status}>{x.status === 'review' ? 'Review' : x.status === 'saved' ? 'Saved' : x.status === 'error' ? 'Failed' : x.status === 'reading' ? 'Reading' : 'Waiting'}</span></td><td className="mg-bill-result">{x.text}</td>
-            <td>{(x.status === 'review' || x.status === 'error') && <button type="button" className="photo-btn" disabled={bulkRunning} onClick={() => { setReviewing(x); choose(x.file, x.bill ? { bill: x.bill, site: x.site, page: x.page } : undefined); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>Review</button>}</td></tr>)}</tbody></table></div>
+            <td>{(x.status === 'review' || x.status === 'error') && <button type="button" className="photo-btn" disabled={bulkRunning} onClick={() => { setReviewing(x); setUploadMode('single'); choose(x.file, x.bill ? { bill: x.bill, site: x.site, page: x.page } : undefined); document.querySelector('.mg-bill-upload')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}>Review</button>}</td></tr>)}</tbody></table></div>
+      </>}
       </>}
     </section>
 
