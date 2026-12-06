@@ -414,3 +414,12 @@ th{background:#f4f8f6;color:#46695c}
 .recon-dates{display:inline-flex;gap:8px;flex-wrap:wrap;margin:0 10px}
 .recon-dates>span{background:#eef6f2;border:1px solid #cfe3d8;color:#21483c;border-radius:999px;padding:3px 10px;font-size:12px}
 .recon-dates b{color:#0a5a48}
+
+/* Fetch Latest Bills (Web) */
+.mg-fetch-install{display:flex;gap:12px;align-items:flex-start;text-align:left}
+.mg-fetch-install ol{margin:6px 0 6px 18px;padding:0}
+.mg-fetch-install code{background:#fff7;padding:1px 5px;border-radius:4px}
+.mg-fetch-check{display:inline-flex;gap:6px;align-items:center;font-size:13px;color:#285a52}
+.mg-fetch-current td{background:#fff8e1}
+.mg-fetch .mg-due-tools .primary{display:inline-flex;gap:6px;align-items:center}
+.mg-fetch .mg-due-tools .primary:disabled{opacity:.5;cursor:not-allowed}

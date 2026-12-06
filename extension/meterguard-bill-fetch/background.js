@@ -1,0 +1,63 @@
+// MeterGuard Bill Fetch — background worker.
+// MeterGuard asks for a site's bill; this opens the DISCO page in a new tab and remembers which site that tab is for.
+// When the bill is on screen (after the user typed the CAPTCHA), the page is printed to PDF and handed to MeterGuard.
+const PITC = { FESCO: 'fescobill', MEPCO: 'mepcobill', GEPCO: 'gepcobill', IESCO: 'iescobill', PESCO: 'pescobill', HESCO: 'hescobill', SEPCO: 'sepcobill', QESCO: 'qescobill', TESCO: 'tescobill', LESCO: 'lescobill' };
+
+async function getJobs() { return (await chrome.storage.session.get('jobs')).jobs || {}; }
+async function setJob(tabId, job) { const jobs = await getJobs(); if (job) jobs[tabId] = job; else delete jobs[tabId]; await chrome.storage.session.set({ jobs }); }
+
+async function toApp(job, msg) {
+  try { await chrome.tabs.sendMessage(job.appTab, { ...msg, site: job.site }); } catch (e) { /* MeterGuard tab closed */ }
+}
+
+async function openJob(job) {
+  const disco = (job.disco || '').toUpperCase();
+  let url;
+  if (disco === 'LESCO' && job.lescoMenu !== false) url = chrome.runtime.getURL('lesco.html') + '#' + encodeURIComponent(JSON.stringify(job));
+  else if (PITC[disco]) url = 'https://bill.pitc.com.pk/' + PITC[disco];
+  else return toApp(job, { type: 'mg-bill-error', error: 'No web bill page known for ' + (job.disco || 'this DISCO') });
+  const tab = await chrome.tabs.create({ url, active: true });
+  await setJob(tab.id, job);
+  toApp(job, { type: 'mg-bill-status', status: 'opened', text: 'Bill page opened — type the CAPTCHA there.' });
+}
+
+async function capture(tabId, job, pageUrl) {
+  const target = { tabId };
+  try {
+    await chrome.debugger.attach(target, '1.3');
+    const res = await chrome.debugger.sendCommand(target, 'Page.printToPDF', { printBackground: true, preferCSSPageSize: true, paperWidth: 8.27, paperHeight: 11.69, marginTop: 0.2, marginBottom: 0.2, marginLeft: 0.2, marginRight: 0.2 });
+    await chrome.debugger.detach(target).catch(() => {});
+    await toApp(job, { type: 'mg-bill', pdf: res.data, url: pageUrl });
+    await setJob(tabId, null);
+    if (job.closeTab !== false) setTimeout(() => chrome.tabs.remove(tabId).catch(() => {}), 400);
+    chrome.tabs.update(job.appTab, { active: true }).catch(() => {});
+  } catch (e) {
+    await chrome.debugger.detach(target).catch(() => {});
+    toApp(job, { type: 'mg-bill-error', error: 'Could not save the bill as PDF: ' + (e && e.message || e) });
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  (async () => {
+    if (msg.type === 'mg-fetch') { await openJob({ ...msg.job, appTab: sender.tab.id }); reply({ ok: true }); return; }
+    const jobs = await getJobs(), job = sender.tab && jobs[sender.tab.id];
+    if (msg.type === 'mg-job?') { reply({ job: job || null }); return; }
+    if (!job) { reply({ ok: false }); return; }
+    if (msg.type === 'mg-bill-ready') { reply({ ok: true }); await capture(sender.tab.id, job, msg.url); return; }
+    if (msg.type === 'mg-page-status') { await toApp(job, { type: 'mg-bill-status', status: msg.status, text: msg.text }); reply({ ok: true }); return; }
+    reply({ ok: false });
+  })();
+  return true;
+});
+
+chrome.tabs.onRemoved.addListener(async tabId => {
+  const jobs = await getJobs(), job = jobs[tabId];
+  if (job) { await setJob(tabId, null); toApp(job, { type: 'mg-bill-status', status: 'closed', text: 'Bill tab closed before the bill was saved.' }); }
+});
+
+// A bill that the DISCO page opens in a new window belongs to the same site.
+chrome.tabs.onCreated.addListener(async tab => {
+  if (tab.openerTabId == null) return;
+  const jobs = await getJobs(), job = jobs[tab.openerTabId];
+  if (job) { await setJob(tab.id, job); await setJob(tab.openerTabId, null); }
+});
