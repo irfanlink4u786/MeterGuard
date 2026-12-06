@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { monthBefore, nextOnDay, useReadingDays, type ReadingDay } from './readingDates';
 
 // Site-wise bill reconciliation, shared by every sub-region (C1–C6): one component, so a change here applies to all.
 // Cycle: last DISCO bill reading (R0) -> 1st field visit -> 2nd field visit -> next bill.
 // Expected next bill = units used since R0 x MF + latest rate x hours left to the next bill.
+// Without a bill, any noted field reading is the starting point: the rate between noted readings is projected to the
+// site's predicted DISCO reading date, and the monthly bill = rate x hours between two DISCO reading dates.
 
 export type ReconSite = { id: string; site_code: string; grid: string | null; sub_region: string | null; cluster_owner: string | null; monthly_limit: number | null };
 export type ReconReading = { id: string; site_id: string; reading_at: string; total_register: number | null; peak?: number | null; off_peak?: number | null; total_photo_path?: string | null; submitter_name?: string | null; submitter_mobile?: string | null };
@@ -44,7 +47,7 @@ type Row = {
   hq: number | null; rmsHour: number | null; lastBilled: number | null; status: string; tone: Tone; steps: Step[]; cmp: Cmp[]; note: string; sort: number;
 };
 
-function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle | null, rmsHour: number | null, m: Master | undefined, now: number): Row {
+export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle | null, rmsHour: number | null, m: Master | undefined, now: number, rd: ReadingDay | null): Row {
   const mf = Number(cycle?.multiplier) || 1;
   const hasBill = !!(cycle && cycle.reading_date && cycle.baseline_total != null);
   const r0At = hasBill ? Date.parse(cycle!.reading_date!) : null;
@@ -55,11 +58,13 @@ function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle | null,
   const visits = hasBill ? field : field.slice(1);
   const v1 = visits[0] ?? null, v2 = visits.length > 1 ? visits[visits.length - 1] : null;
   const baseAt = r0At ?? (start ? Date.parse(start.reading_at) : null), base = r0 ?? (start ? Number(start.total_register) : null);
-  const nextAt = hasBill ? (cycle!.next_reading_date ? Date.parse(cycle!.next_reading_date) : r0At! + 720 * H) : null;
-  const nextEstimated = hasBill && !cycle!.next_reading_date;
-  const latest = v2 ?? v1;
+  const latest = v2 ?? v1 ?? (hasBill ? null : start);
+  let nextAt = hasBill ? (cycle!.next_reading_date ? Date.parse(cycle!.next_reading_date) : r0At! + 720 * H) : null, prevAt: number | null = null;
+  // No bill: the next DISCO reading is the site's reading day after its latest noted reading.
+  if (!hasBill && rd && latest) { nextAt = nextOnDay(rd.day, Math.max(Date.parse(latest.reading_at), now - 2 * 24 * H)); prevAt = nextAt != null ? monthBefore(nextAt) : null; }
+  const nextEstimated = !hasBill || !cycle!.next_reading_date;
   let rate: number | null = null, rateBasis = '', usedSoFar: number | null = null, invalid = false;
-  if (latest && base != null && baseAt != null) {
+  if (latest && base != null && baseAt != null && (hasBill || latest !== start)) {
     usedSoFar = (Number(latest.total_register) - base) * mf;
     const fromAt = v2 ? Date.parse(v1!.reading_at) : baseAt, fromVal = v2 ? Number(v1!.total_register) : base;
     const hrs = (Date.parse(latest.reading_at) - fromAt) / H, used = (Number(latest.total_register) - fromVal) * mf;
@@ -67,15 +72,16 @@ function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle | null,
     else invalid = true;
   }
   const hoursLeft = nextAt != null && latest ? Math.max(0, (nextAt - Date.parse(latest.reading_at)) / H) : null;
-  const expected = rate == null ? null : hasBill ? usedSoFar! + rate * (hoursLeft ?? 0) : rate * 720;
-  const expectedReading = expected != null && r0 != null ? r0 + expected / mf : null;
+  const expected = rate == null ? null : hasBill ? usedSoFar! + rate * (hoursLeft ?? 0) : nextAt != null && prevAt != null ? rate * (nextAt - prevAt) / H : rate * 720;
+  const expectedReading = expected == null ? null : r0 != null ? r0 + expected / mf
+    : latest && nextAt != null ? Number(latest.total_register) + rate! * (nextAt - Date.parse(latest.reading_at)) / H / mf : null;
   const hq = site.monthly_limit != null && site.monthly_limit > 0 ? Number(site.monthly_limit) : null;
   const rms = rmsHour != null && rmsHour > 0 ? rmsHour * 720 : null;
   const lastBilled = hasBill && cycle!.last_billed_kwh != null ? Number(cycle!.last_billed_kwh) : null;
 
   let status = '', tone: Tone = 'wait', sort = 5, note = '';
   if (!hasBill && visits.length === 0 && !start) { status = 'No bill or visit yet'; sort = 7; note = 'Upload the latest bill to start the cycle.'; }
-  else if (!hasBill && rate == null) { status = 'No bill uploaded'; sort = 6; note = 'Upload the bill, or take a 2nd reading for a rate.'; }
+  else if (!hasBill && rate == null) { status = '1 reading noted'; sort = 6; note = 'One more noted reading gives the rate: the forecast starts from any noted reading, no bill needed.'; }
   else if (hasBill && !v1) { status = 'Awaiting 1st visit'; sort = 4; note = 'A 1st visit is needed for a projection.'; }
   else if (invalid) { status = 'Check reading'; tone = 'high'; sort = 0; note = 'A reading is lower than the one before it, or out of time order.'; }
   else if (expected != null) {
@@ -89,7 +95,7 @@ function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle | null,
 
   const flagged = tone === 'high' || tone === 'disco' || tone === 'watch';
   const s1: Step = start && !hasBill
-    ? { label: 'FIRST READING', date: day(start.reading_at), big: n2(Number(start.total_register)), line1: 'no bill uploaded', line2: 'field reading', done: true }
+    ? { label: 'NOTED READING', date: day(start.reading_at), big: n2(Number(start.total_register)), line1: 'starting point', line2: 'no bill needed', done: true }
     : hasBill ? { label: 'LAST BILL', date: day(cycle!.reading_date!), big: n2(r0!), line1: 'kWh on the bill' + (mf !== 1 ? ` · MF ${mf}` : ''), line2: lastBilled != null ? 'billed ' + n0(lastBilled) : 'bill reading', done: true, ink: '#5a0b68' }
     : { label: 'LAST BILL', date: '—', big: 'Upload', line1: 'no bill yet', line2: 'Bills page', done: false, ink: '#7a4300' };
   const visitStep = (label: string, v: ReconReading | null, prevAt: number | null, prevVal: number | null): Step => {
@@ -104,8 +110,8 @@ function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle | null,
     : flagged ? { label: '2ND VISIT', date: overdue ? 'overdue' : 'advised', big: overdue ? 'Visit now' : 'Advised', line1: 'to confirm the rate', line2: nextAt ? 'before ' + day(new Date(nextAt).toISOString()) : '', done: false, ink: overdue ? '#b0122f' : '#8a4b00' }
     : { label: '2ND VISIT', date: 'optional', big: 'Not needed', line1: tone === 'ok' ? 'on track after the 1st visit' : 'optional', line2: tone === 'ok' ? 'OK' : '', done: false, ink: '#0b6b34' };
   const daysLeft = nextAt != null ? Math.round((nextAt - now) / (24 * H)) : null;
-  const s4: Step = nextAt == null ? { label: 'NEXT BILL', date: '—', big: '?', line1: 'needs the bill date', line2: '', done: false, ink: '#5a0b68' }
-    : { label: 'NEXT BILL', date: day(new Date(nextAt).toISOString()) + (nextEstimated ? ' est.' : ''), big: expectedReading != null ? '≈ ' + n0(expectedReading) : '?', line1: expectedReading != null ? 'expected meter reading' : 'needs the 1st visit', line2: daysLeft == null ? '' : daysLeft > 0 ? `in ${daysLeft} days` : daysLeft === 0 ? 'today' : `${-daysLeft} days ago`, done: false, ink: '#5a0b68' };
+  const s4: Step = nextAt == null ? { label: 'NEXT BILL', date: '—', big: '?', line1: hasBill ? 'needs the bill date' : 'reading day not known yet', line2: '', done: false, ink: '#5a0b68' }
+    : { label: 'NEXT BILL', date: day(new Date(nextAt).toISOString()) + (nextEstimated ? ' est.' : ''), big: expectedReading != null ? '≈ ' + n0(expectedReading) : '?', line1: expectedReading != null ? (hasBill ? 'expected meter reading' : 'projected from noted readings') : hasBill ? 'needs the 1st visit' : 'needs a 2nd noted reading', line2: daysLeft == null ? '' : daysLeft > 0 ? `in ${daysLeft} days` : daysLeft === 0 ? 'today' : `${-daysLeft} days ago`, done: false, ink: '#5a0b68' };
 
   const cmp: Cmp[] = expected == null ? [] : ([['last bill', lastBilled], ['HQ', hq], ['RMS', rms]] as [string, number | null][]).filter(x => x[1]).map(([label, value]) => {
     const d = expected / value! - 1;
@@ -123,6 +129,7 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
   const [query, setQuery] = useState('');
   const [shown, setShown] = useState(40);
   const [open, setOpen] = useState<string | null>(null);
+  const readingDay = useReadingDays(client, regionName, cycles);
 
   const rows = useMemo(() => {
     const now = Date.now();
@@ -131,9 +138,9 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
     const byCycle = new Map<string, ReconCycle>();
     for (const c of cycles) { if (!c.reading_date || c.baseline_total == null) continue; const o = byCycle.get(c.site_id); if (!o || Date.parse(c.reading_date) > Date.parse(o.reading_date!)) byCycle.set(c.site_id, c); }
     const master = new Map(masterSites.map(m => [String(m.site_id), m]));
-    return sites.map(s => build(s, byReads.get(String(s.id)) || [], byCycle.get(String(s.id)) ?? null, rmsCriteria[s.site_code] ?? null, master.get(s.site_code), now))
+    return sites.map(s => build(s, byReads.get(String(s.id)) || [], byCycle.get(String(s.id)) ?? null, rmsCriteria[s.site_code] ?? null, master.get(s.site_code), now, readingDay(String(s.id))))
       .sort((a, b) => a.sort - b.sort || (b.expected ?? -1) - (a.expected ?? -1) || a.site.site_code.localeCompare(b.site.site_code, undefined, { numeric: true }));
-  }, [sites, readings, cycles, rmsCriteria, masterSites]);
+  }, [sites, readings, cycles, rmsCriteria, masterSites, readingDay]);
 
   const grids = useMemo(() => [...new Set(rows.map(r => r.site.grid || 'Unknown'))].sort(), [rows]);
   const scoped = rows.filter(r => (grid === 'All' || (r.site.grid || 'Unknown') === grid) && `${r.site.site_code} ${r.site.grid || ''} ${r.co} ${r.gtl}`.toLowerCase().includes(query.trim().toLowerCase()));
