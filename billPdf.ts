@@ -14,6 +14,7 @@ export type BillFields = {
   units: number | null;         // units billed this month
   reference: string | null;     // consumer reference number
   consumerId?: string | null;   // DISCO consumer / customer ID
+  history?: HistoryLine[];      // the bill's own 12-month BILL HISTORY table
   found: string[];              // what was read, for the on-screen note
   hasText: boolean;
   verified: boolean;            // present - previous x MF matches the units printed on the bill
@@ -247,6 +248,55 @@ function parseLescoMdi(items: Item[]): Table | null {
   return { ...base, verified, note: null };
 }
 
+export type HistoryLine = { month: string; kwh: number | null; mdi: number | null; bill: number | null; payment: number | null };
+const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+/** "SEP25" (OCR may read O as 0) -> "2025-09". */
+function histMonth(s: string): string | null {
+  const m = s.trim().toUpperCase().match(/^([A-Z0]{3,4})(\d{2})$/);
+  if (!m) return null;
+  const i = MON.indexOf(m[1].slice(-3).replace(/0/g, 'O'));
+  return i < 0 ? null : `20${m[2]}-${String(i + 1).padStart(2, '0')}`;
+}
+/**
+ * The 12-month BILL HISTORY table printed on DISCO bills: MONTH | MDI | KWH UNITS | BILL (RS.) | PAYMENT (RS.), in two
+ * halves side by side. Each number on a month's line goes to the column whose header is nearest.
+ */
+export function parseBillHistory(items: Item[]): HistoryLine[] {
+  const months = items.filter(i => /^MONTH$/i.test(i.str.trim()));
+  for (const mh of months) {
+    const line = items.filter(i => Math.abs(i.y - mh.y) <= 4);
+    const kwh = line.filter(i => /^KWH/i.test(i.str.trim()));
+    if (!kwh.length) continue;
+    const heads = line.filter(i => /^MONTH$/i.test(i.str.trim())).sort((a, b) => a.x0 - b.x0);
+    const col = (re: RegExp) => line.filter(i => re.test(i.str.trim())).map(center);
+    const cols = { mdi: col(/^MDI$/i), kwh: kwh.map(center), bill: col(/^BILL$/i), payment: col(/^PAYMENT$/i) };
+    const out = new Map<string, HistoryLine>();
+    for (const t of items) {
+      const month = histMonth(t.str);
+      if (!month || t.y >= mh.y - 2 || mh.y - t.y > 130) continue;
+      const half = heads.filter(h => h.x0 <= t.x0 + 6).pop() ?? heads[0];
+      const next = heads.find(h => h.x0 > half.x0 + 20);
+      const row: HistoryLine = { month, kwh: null, mdi: null, bill: null, payment: null };
+      for (const v of items) {
+        if (Math.abs(v.y - t.y) > 3.5 || v.x0 <= t.x1 || (next && v.x0 >= next.x0 - 4)) continue;
+        let n = numOf(v.str);
+        if (n == null) continue;
+        if (/^-/.test(v.str.trim())) n = -n;
+        const c = center(v);
+        let best: keyof typeof cols | null = null, dist = Infinity;
+        for (const k of Object.keys(cols) as (keyof typeof cols)[]) for (const x of cols[k]) {
+          if (x < half.x0 || (next && x >= next.x0)) continue;
+          const d = Math.abs(x - c); if (d < dist) { dist = d; best = k; }
+        }
+        if (best && dist < 30 && row[best] == null) row[best] = n;
+      }
+      if (row.kwh != null && !out.has(month)) out.set(month, row);
+    }
+    if (out.size >= 3) return [...out.values()].sort((a, b) => a.month.localeCompare(b.month));
+  }
+  return [];
+}
+
 export function parseBillItems(items: Item[]): BillFields {
   const lines = toLines(items.filter(i => i.str.trim()));
   const all = lines.map(l => l.text).join('\n');
@@ -292,6 +342,8 @@ export function parseBillItems(items: Item[]): BillFields {
   const cid = valueNear(lines, /CONSUMER\s*ID|CUSTOMER\s*ID/i, /\b\d{6,10}\b/);
   if (cid) out.consumerId = cid.match[0];
   const clean = items.filter(i => i.str.trim());
+  out.history = parseBillHistory(clean);
+  if (out.history.length) out.found.push(`bill history (${out.history.length} months)`);
   const table = parseLescoMdi(clean) ?? parseMeterTable(clean);
   if (table) {
     out.offPeak = table.offPeak; out.peak = table.peak; out.total = table.total; out.verified = table.verified; out.note = table.note; out.estimated = table.estimated;

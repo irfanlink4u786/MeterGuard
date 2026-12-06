@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { FileText, UploadCloud, X } from 'lucide-react';
-import { readBillPdf, openBillPdf, accountKey, type BillFields } from './billPdf';
+import { readBillPdf, openBillPdf, accountKey, type BillFields, type HistoryLine } from './billPdf';
 import { unzipSync } from 'fflate';
 import BillsDue from './BillsDue';
 import VisitPlan from './VisitPlan';
@@ -50,6 +50,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState('');
   const [form, setForm] = useState<Form>(blank);
+  const [history, setHistory] = useState<HistoryLine[]>([]);
   const [reading, setReading] = useState(false);
   const [note, setNote] = useState<{ kind: 'ok' | 'warn' | 'err' | 'info'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -109,7 +110,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
   const siteFromName = (name: string) => { const code = name.match(/\d{4,6}/)?.[0]; return code ? sites.find(s => s.site_code === code) : undefined; };
 
   /** Validates one bill and stores its PDF and reading. Returns a one-line summary, or throws a message for the user. */
-  async function storeBill(target: BillSite, pdf: File, f: Form): Promise<string> {
+  async function storeBill(target: BillSite, pdf: File, f: Form, hist?: HistoryLine[]): Promise<string> {
     const peak = numOrNull(f.peak), offPeak = numOrNull(f.offPeak), mf = numOrNull(f.mf) ?? 1, units = numOrNull(f.units);
     let total = numOrNull(f.total);
     if (total == null && peak != null && offPeak != null) total = peak + offPeak;
@@ -131,6 +132,10 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
     };
     const res = await client.from('meter_billing_cycles').upsert(row, { onConflict: 'site_id,billing_month' });
     if (res.error) { await client.storage.from('meter-bills').remove([path]); throw Error(res.error.message); }
+    // The bill's own 12-month history (units, MDI, bill, payment per month) for the Site Query page.
+    if (hist?.length) {
+      await client.from('meter_bill_history_lines').upsert(hist.map(h => ({ site_id: target.id, month: h.month + '-01', kwh: h.kwh, mdi: h.mdi, bill_amount: h.bill, payment: h.payment, from_bill_month: f.month + '-01', updated_at: new Date().toISOString() })), { onConflict: 'site_id,month' });
+    }
     // Remember this site's DISCO account so its next bills are matched automatically.
     const consumer = accountKey(f.consumer), reference = accountKey(f.reference);
     if (consumer || reference.length === 14) {
@@ -151,14 +156,14 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
     if (preview) URL.revokeObjectURL(preview);
     let one = f;
     if (known?.page) { try { one = await pagePdf(f, known.page); } catch { /* keep the whole file */ } }
-    setFile(one); setPreview(URL.createObjectURL(one)); setForm(blank);
+    setFile(one); setPreview(URL.createObjectURL(one)); setForm(blank); setHistory([]);
     const hit = known?.site ?? (!siteId ? siteFromName(f.name) : undefined);
     if (hit) { setSiteId(hit.id); setSearch(hit.site_code); }
-    if (known) { setForm(fromBill(known.bill)); setNote(noteFor(known.bill)); return; }
+    if (known) { setForm(fromBill(known.bill)); setHistory(known.bill.history ?? []); setNote(noteFor(known.bill)); return; }
     setReading(true);
     try {
       const bill = await readBillPdf(f, text => setNote({ kind: 'info', text }));
-      setForm(fromBill(bill)); setNote(noteFor(bill));
+      setForm(fromBill(bill)); setHistory(bill.history ?? []); setNote(noteFor(bill));
       const linked = !siteId && !hit ? siteFromBill(bill) : undefined;
       if (linked) { setSiteId(linked.site.id); setSearch(linked.site.site_code); }
     } catch (e) {
@@ -172,7 +177,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
     if (!file) return setNote({ kind: 'err', text: 'Choose the bill PDF.' });
     setSaving(true);
     try {
-      const summary = await storeBill(site, file, form);
+      const summary = await storeBill(site, file, form, history);
       setNote({ kind: 'ok', text: `Saved: site ${site.site_code}, ${summary}. Field readings for this site now start from this bill reading.` });
       setBulk(q => q.map(x => x === reviewing ? { ...x, status: 'saved', text: summary } : x)); if (reviewing) setUploadMode('bulk'); setReviewing(null);
       setFile(null); if (preview) URL.revokeObjectURL(preview); setPreview(''); setForm(blank);
@@ -205,7 +210,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
       if (!item.site) { item.status = 'review'; item.text = `Not linked to a ${region} site yet${bill.consumerId ? ` (consumer ID ${bill.consumerId})` : bill.reference ? ` (ref ${bill.reference})` : ''}. Review it, pick the site once, and its next bills match automatically.`; return; }
       const ok = bill.verified && !bill.estimated && !bill.note && bill.readingDate && bill.total != null;
       if (!ok) { item.status = 'review'; item.text = noteFor(bill).text; return; }
-      item.status = 'saved'; item.text = await storeBill(item.site, pdf, fromBill(bill)); saved++;
+      item.status = 'saved'; item.text = await storeBill(item.site, pdf, fromBill(bill), bill.history); saved++;
     };
     for (let i = 0; i < queue.length; i++) {
       const item = queue[i];

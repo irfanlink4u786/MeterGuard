@@ -1,0 +1,129 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { ExternalLink, FileText, Search } from 'lucide-react';
+
+type Site = { id: string; site_code: string; site_name: string | null; grid: string | null; sub_region: string | null; cluster_owner: string | null; monthly_limit: number | null; disco: string | null; revenue_category: string | null; priority: string | null };
+type Account = { disco: string | null; consumer_id: string | null; reference_no: string | null; source: string | null };
+type Cycle = { billing_month: string; reading_date: string | null; issuance_date: string | null; baseline_total: number | null; baseline_peak: number | null; baseline_offpeak: number | null; multiplier: number | null; last_billed_kwh: number | null; bill_pdf_path: string | null };
+type Reading = { reading_at: string; total_register: number | null; peak: number | null; off_peak: number | null; submitter_name: string | null };
+type MonthRow = { month: string; hq: number | null; criteria: number | null; amount: number | null; billKwh: number | null; mdi: number | null; billRs: number | null; payment: number | null; status: string | null };
+
+const START = '2026-01';
+const fmt = (n: number | null | undefined, d = 0) => n == null || !Number.isFinite(Number(n)) ? '—' : Number(n).toLocaleString('en-PK', { maximumFractionDigits: d });
+const monthLabel = (m: string) => new Date(m + '-01T00:00:00').toLocaleDateString('en-GB', { month: 'short', year: '2-digit' });
+const dateLabel = (d: string | null) => d ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
+function monthsFrom(start: string, end: string) {
+  const out: string[] = []; let [y, m] = start.split('-').map(Number); const [ey, em] = end.split('-').map(Number);
+  while (y < ey || (y === ey && m <= em)) { out.push(`${y}-${String(m).padStart(2, '0')}`); m++; if (m > 12) { m = 1; y++; } }
+  return out;
+}
+
+export default function SiteQuery({ client, region }: { client: SupabaseClient; region: string }) {
+  const [q, setQ] = useState('');
+  const [matches, setMatches] = useState<Site[]>([]);
+  const [site, setSite] = useState<Site | null>(null);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [rows, setRows] = useState<MonthRow[]>([]);
+  const [cycles, setCycles] = useState<Cycle[]>([]);
+  const [readings, setReadings] = useState<Reading[]>([]);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  // Site search (RLS limits it to the signed-in user's regions).
+  useEffect(() => {
+    const term = q.trim(); if (term.length < 2) { setMatches([]); return; }
+    let alive = true;
+    const t = setTimeout(async () => {
+      const { data } = await client.from('meter_sites').select('id,site_code,site_name,grid,sub_region,cluster_owner,monthly_limit,disco,revenue_category,priority')
+        .or(`site_code.ilike.${term.replace(/[%,()]/g, '')}%,site_name.ilike.%${term.replace(/[%,()]/g, '')}%`).order('site_code').limit(12);
+      if (alive) setMatches((data as Site[]) ?? []);
+    }, 250);
+    return () => { alive = false; clearTimeout(t); };
+  }, [q, client]);
+
+  async function open(s: Site) {
+    setSite(s); setMatches([]); setQ(s.site_code); setErr(''); setBusy(true); setPdfUrl(null);
+    try {
+      const from = START + '-01';
+      const [acc, hq, master, cp, lines, cyc, rd] = await Promise.all([
+        client.from('meter_site_accounts').select('disco,consumer_id,reference_no,source').eq('site_id', s.id),
+        client.from('mg_hq_billing_history').select('billing_month,billed_kwh,hq_criteria_kwh,billing_status').eq('site_id', s.site_code).gte('billing_month', from),
+        client.from('mg_master_billing_consumption').select('billing_month,billed_kwh,bill_amount').eq('site_id', s.site_code).gte('billing_month', from),
+        client.from('cp_billing_history').select('billed_month,total_units').eq('site_id', s.site_code).gte('billed_month', from),
+        client.from('meter_bill_history_lines').select('month,kwh,mdi,bill_amount,payment').eq('site_id', s.id).order('month'),
+        client.from('meter_billing_cycles').select('billing_month,reading_date,issuance_date,baseline_total,baseline_peak,baseline_offpeak,multiplier,last_billed_kwh,bill_pdf_path').eq('site_id', s.id).order('billing_month', { ascending: false }).limit(12),
+        client.from('meter_readings').select('reading_at,total_register,peak,off_peak,submitter_name').eq('site_id', s.id).order('reading_at', { ascending: false }).limit(6),
+      ]);
+      setAccounts((acc.data as Account[]) ?? []);
+      const byMonth = new Map<string, MonthRow>();
+      const row = (m: string) => { const k = m.slice(0, 7); let r = byMonth.get(k); if (!r) { r = { month: k, hq: null, criteria: null, amount: null, billKwh: null, mdi: null, billRs: null, payment: null, status: null }; byMonth.set(k, r); } return r; };
+      for (const x of (cp.data ?? []) as { billed_month: string; total_units: number }[]) row(x.billed_month).hq = Number(x.total_units);
+      for (const x of (master.data ?? []) as { billing_month: string; billed_kwh: number; bill_amount: number | null }[]) { const r = row(x.billing_month); r.hq = Number(x.billed_kwh); if (x.bill_amount != null) r.amount = Number(x.bill_amount); }
+      for (const x of (hq.data ?? []) as { billing_month: string; billed_kwh: number; hq_criteria_kwh: number | null; billing_status: string | null }[]) { const r = row(x.billing_month); r.hq = Number(x.billed_kwh); r.criteria = x.hq_criteria_kwh == null ? null : Number(x.hq_criteria_kwh); r.status = x.billing_status; }
+      for (const x of (lines.data ?? []) as { month: string; kwh: number | null; mdi: number | null; bill_amount: number | null; payment: number | null }[]) { const r = row(x.month); r.billKwh = x.kwh; r.mdi = x.mdi; r.billRs = x.bill_amount; r.payment = x.payment; }
+      const now = new Date().toISOString().slice(0, 7);
+      const first = [START, ...byMonth.keys()].sort()[0];
+      setRows(monthsFrom(first, now).map(m => byMonth.get(m) ?? { month: m, hq: null, criteria: null, amount: null, billKwh: null, mdi: null, billRs: null, payment: null, status: null }).reverse());
+      const cs = (cyc.data as Cycle[]) ?? []; setCycles(cs);
+      setReadings((rd.data as Reading[]) ?? []);
+      const latest = cs.find(c => c.bill_pdf_path);
+      if (latest?.bill_pdf_path) { const { data } = await client.storage.from('meter-bills').createSignedUrl(latest.bill_pdf_path, 1800); setPdfUrl(data?.signedUrl ?? null); }
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+  }
+
+  const limit = site?.monthly_limit ?? null;
+  const ytd = useMemo(() => rows.filter(r => r.month >= START && r.hq != null), [rows]);
+  const total = ytd.reduce((a, r) => a + (r.hq ?? 0), 0);
+  const avg = ytd.length ? total / ytd.length : null;
+  const above = ytd.filter(r => { const c = r.criteria ?? limit; return c != null && c > 0 && (r.hq ?? 0) > c * 1.1; }).length;
+  const peak = Math.max(1, ...rows.map(r => Math.max(r.hq ?? 0, r.billKwh ?? 0, r.criteria ?? limit ?? 0)));
+  const latestBill = cycles.find(c => c.bill_pdf_path) ?? cycles[0];
+  const ocrDiff = (r: MonthRow) => r.hq != null && r.billKwh != null && Math.abs(r.hq - r.billKwh) > Math.max(5, r.hq * 0.02);
+
+  return <section className="mg-site-query">
+    <div className="mg-sq-search">
+      <Search size={18} />
+      <input value={q} onChange={e => setQ(e.target.value)} placeholder={`Search site ID or name · ${region}`} autoFocus />
+      {matches.length > 0 && <ul className="mg-sq-matches">{matches.map(m => <li key={m.id}><button type="button" onClick={() => open(m)}><strong>{m.site_code}</strong> {m.site_name ?? ''} <span>{m.sub_region} · {m.grid ?? ''}</span></button></li>)}</ul>}
+    </div>
+    {err && <p className="mg-sq-err">{err}</p>}
+    {!site && <p className="mg-sq-hint">Search a site to see its billing history from January 2026, the latest DISCO bill and the monthly history printed on that bill.</p>}
+    {site && <>
+      <div className="mg-sq-head">
+        <div><h3>{site.site_code} <small>{site.site_name}</small></h3>
+          <p>{site.sub_region} · Grid {site.grid ?? '—'} · {site.cluster_owner ?? '—'}{site.revenue_category ? ' · ' + site.revenue_category : ''}</p></div>
+        <div className="mg-sq-acc">{accounts.length ? accounts.map((a, i) => <span key={i}><b>{a.disco ?? site.disco ?? 'DISCO'}</b> Consumer {a.consumer_id ?? '—'} · Ref {a.reference_no ?? '—'}</span>) : <span>No DISCO account linked yet</span>}</div>
+      </div>
+      <div className="mg-sq-kpis">
+        <div><span>Billed Jan–now</span><strong>{fmt(total)} kWh</strong><em>{ytd.length} months</em></div>
+        <div><span>Monthly average</span><strong>{fmt(avg)} kWh</strong><em>Criteria {fmt(limit)} kWh</em></div>
+        <div className={above ? 'bad' : ''}><span>Months above criteria +10%</span><strong>{above}</strong><em>of {ytd.length}</em></div>
+        <div><span>Latest bill</span><strong>{latestBill ? monthLabel(latestBill.billing_month.slice(0, 7)) : '—'}</strong><em>Total reading {fmt(latestBill?.baseline_total, 2)}</em></div>
+        <div><span>Latest field reading</span><strong>{fmt(readings[0]?.total_register, 2)}</strong><em>{dateLabel(readings[0]?.reading_at ?? null)}</em></div>
+      </div>
+      {busy ? <p className="mg-sq-hint">Loading site…</p> : <div className="mg-sq-grid">
+        <div className="mg-sq-card">
+          <h4>Monthly billing history</h4>
+          <p className="mg-sq-note">HQ billed kWh from the billing history file. "Bill" columns are read automatically from the history table printed on the latest DISCO bill. If the two differ, the cell is marked; check the bill.</p>
+          <div className="mg-sq-table"><table><thead><tr><th>Month</th><th>HQ billed kWh</th><th>Bill amount (Rs)</th><th>Criteria kWh</th><th>vs criteria</th><th>Bill kWh</th><th>MDI</th><th>Bill (Rs)</th><th>Payment (Rs)</th><th className="mg-sq-barcol"></th></tr></thead>
+            <tbody>{rows.map(r => { const c = r.criteria ?? limit; const pct = c && r.hq != null ? (r.hq / c - 1) * 100 : null; return <tr key={r.month} className={r.month < START ? 'old' : ''}>
+              <td>{monthLabel(r.month)}</td><td><b>{fmt(r.hq)}</b></td><td>{fmt(r.amount)}</td><td>{fmt(c)}</td>
+              <td className={pct != null && pct > 10 ? 'bad' : pct != null ? 'ok' : ''}>{pct == null ? '—' : (pct > 0 ? '+' : '') + pct.toFixed(0) + '%'}</td>
+              <td className={ocrDiff(r) ? 'warn' : ''} title={ocrDiff(r) ? 'Differs from HQ billed units: check the bill' : ''}>{fmt(r.billKwh)}</td><td>{fmt(r.mdi, 1)}</td><td>{fmt(r.billRs)}</td><td>{fmt(r.payment)}</td>
+              <td className="mg-sq-barcol"><div className="mg-sq-bar"><i style={{ width: `${((r.hq ?? r.billKwh ?? 0) / peak) * 100}%` }} className={pct != null && pct > 10 ? 'bad' : ''} />{c ? <s style={{ left: `${(c / peak) * 100}%` }} /> : null}</div></td>
+            </tr>; })}</tbody></table></div>
+          {readings.length > 0 && <><h4 style={{ marginTop: 18 }}>Recent field readings</h4>
+            <div className="mg-sq-table"><table><thead><tr><th>Date</th><th>Total</th><th>Peak</th><th>Off-peak</th><th>By</th></tr></thead>
+              <tbody>{readings.map((x, i) => <tr key={i}><td>{dateLabel(x.reading_at)}</td><td><b>{fmt(x.total_register, 2)}</b></td><td>{fmt(x.peak, 2)}</td><td>{fmt(x.off_peak, 2)}</td><td>{x.submitter_name ?? '—'}</td></tr>)}</tbody></table></div></>}
+        </div>
+        <div className="mg-sq-card mg-sq-pdf">
+          <h4><FileText size={16} /> Latest DISCO bill {latestBill ? '· ' + monthLabel(latestBill.billing_month.slice(0, 7)) : ''}</h4>
+          {latestBill && <p className="mg-sq-note">Read {dateLabel(latestBill.reading_date)} · Issued {dateLabel(latestBill.issuance_date)} · Off-peak {fmt(latestBill.baseline_offpeak, 2)} · Peak {fmt(latestBill.baseline_peak, 2)} · MF {fmt(latestBill.multiplier, 2)} · Units {fmt(latestBill.last_billed_kwh)}</p>}
+          {pdfUrl ? <><a className="photo-btn" href={pdfUrl} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open full screen</a><iframe title="Latest bill" src={pdfUrl} /></>
+            : <p className="mg-sq-hint">No bill PDF uploaded for this site yet. Upload it in DISCO Bills & Visit Plan.</p>}
+        </div>
+      </div>}
+    </>}
+  </section>;
+}
