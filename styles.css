@@ -331,3 +331,8 @@ th{background:#f4f8f6;color:#46695c}
  .breadcrumb,.header-right,.mg-header-title{color:#fff}
  .hamburger{color:#fff;background:#ffffff24}
 }
+@media(max-width:760px){
+ .mg-hero{padding:16px 16px!important;margin-bottom:16px!important}
+ .mg-hero h1{font-size:19px!important}
+ .mg-hero>div:last-child>div:first-child,.mg-hero>div:last-child>div:last-child{display:none!important}
+}
