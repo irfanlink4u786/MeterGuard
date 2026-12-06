@@ -142,7 +142,14 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
     const byCycle = new Map<string, ReconCycle>();
     for (const c of cycles) { if (!c.reading_date || c.baseline_total == null) continue; const o = byCycle.get(c.site_id); if (!o || Date.parse(c.reading_date) > Date.parse(o.reading_date!)) byCycle.set(c.site_id, c); }
     const master = new Map(masterSites.map(m => [String(m.site_id), m]));
-    return sites.map(s => build(s, byReads.get(String(s.id)) || [], byCycle.get(String(s.id)) ?? null, rmsCriteria[s.site_code] ?? null, master.get(s.site_code), now, readingDay(String(s.id))))
+    // Latest available reading first: a bill read more than 60 days before the site's first field reading after it
+    // (e.g. an old corporate-file reading) is not used for the rate; the field readings are the starting point.
+    const usable = (c: ReconCycle | undefined, rs: ReconReading[]) => {
+      if (!c) return null;
+      const after = rs.filter(r => r.total_register != null && Date.parse(r.reading_at) > Date.parse(c.reading_date!)).map(r => Date.parse(r.reading_at));
+      return after.length && Math.min(...after) - Date.parse(c.reading_date!) > 60 * 24 * H ? null : c;
+    };
+    return sites.map(s => build(s, byReads.get(String(s.id)) || [], usable(byCycle.get(String(s.id)), byReads.get(String(s.id)) || []), rmsCriteria[s.site_code] ?? null, master.get(s.site_code), now, readingDay(String(s.id))))
       .sort((a, b) => a.sort - b.sort || (b.expected ?? -1) - (a.expected ?? -1) || a.site.site_code.localeCompare(b.site.site_code, undefined, { numeric: true }));
   }, [sites, readings, cycles, rmsCriteria, masterSites, readingDay]);
 
