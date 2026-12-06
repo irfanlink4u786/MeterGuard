@@ -306,6 +306,77 @@ export function parseBillHistory(items: Item[]): HistoryLine[] {
   return [];
 }
 
+/**
+ * LESCO "WEB BILL" printed from bill.lesco.gov.pk: every heading (REFERENCE NO, READING DATE, PRESENT, ...) is an
+ * image, so only the values are text. Fields are found by their shape and place instead of by their labels.
+ */
+type WebBill = { consumerId: string | null; billMonth: string | null; readingDate: string | null; issueDate: string | null; table: Table | null; history: HistoryLine[] };
+function parseWebBill(items: Item[], lines: Line[]): WebBill | null {
+  const all = lines.map(l => l.text).join('\n');
+  if (!/WEB\s*BILL/i.test(all)) return null;
+  const out: WebBill = { consumerId: null, billMonth: null, readingDate: null, issueDate: null, table: null, history: [] };
+  // Footer: "Nov 26 - 4001618 - 44 11712 1097102U - 321203 - 16 Dec 26 - ..."
+  const foot = all.match(/\b([A-Za-z]{3})\s+(\d{2})\s*-\s*(\d{6,10})\s*-\s*\d{2}\s*\d{5}\s*\d{7}/);
+  if (foot) { out.consumerId = foot[3]; out.billMonth = parseMonth(foot[1] + ' ' + foot[2]); }
+  out.billMonth ??= (() => { for (const l of lines) { const m = l.text.match(/\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\s+(20\d{2})\b/i); if (m) return parseMonth(m[0]); } return null; })();
+  // READING DATE and ISSUE DATE sit side by side: the first line with two increasing dates.
+  for (const l of lines) {
+    const ds = [...fixOcrDate(l.text).matchAll(new RegExp(DATE_RE.source, 'g'))].map(m => parseDate(m[0])).filter((d): d is string => !!d);
+    if (ds.length === 2 && ds[0] < ds[1] && Date.parse(ds[1]) - Date.parse(ds[0]) <= 20 * 864e5) { out.readingDate = ds[0]; out.issueDate = ds[1]; break; }
+  }
+  // KWH meter rows: MF | KWH previous | KWH present | KVARH previous | KVARH present | MDI. Off-peak row first, then peak.
+  const isNum = (t: string) => NUM.test(t.trim());
+  const rows: number[][] = [];
+  let unitsLine: Line | null = null;
+  for (const l of lines) {
+    // Leading numbers of the line only: the same line also carries the payable-after-due-date box on the right.
+    const all6 = l.items.map(i => i.str.trim()).filter(Boolean), t: string[] = [];
+    for (const x of all6) { if (!isNum(x)) break; t.push(x); }
+    if (t.length === 6 && Number(t[0]) > 0 && Number(t[0]) <= 1000) rows.push(t.map(Number));
+    else if (rows.length && !unitsLine && /\(O\)\s*\d/.test(l.text)) { unitsLine = l; break; }
+  }
+  if (rows.length) {
+    const u = unitsLine?.text.match(/\(O\)\s*([\d,]+)\s*\(P\)\s*([\d,]+)/);
+    const uO = u ? num(u[1]) : null, uP = u ? num(u[2]) : null, mf = rows[0][0];
+    const units = uO != null && uP != null ? uO + uP : null;
+    const close = (a: number, b: number) => Math.abs(a - b) <= Math.max(2, b * 0.005);
+    if (rows.length === 2) {
+      const [o, p] = rows;
+      const verified = uO != null && uP != null && close((o[2] - o[1]) * mf, uO) && close((p[2] - p[1]) * p[0], uP);
+      const same = o[2] === o[1] && p[2] === p[1] && (units ?? 0) > 0;
+      out.table = { offPeak: o[2], peak: p[2], total: Math.round((o[2] + p[2]) * 100) / 100, mf, units, verified: verified && !same, estimated: same,
+        note: same ? `Meter not read: present readings equal last month's, yet ${units} units were billed (estimated / average billing). Raise with LESCO.` : verified ? null : 'Readings do not match the units on the bill. Check them on the PDF.' };
+    } else if (rows.length === 1) {
+      const r = rows[0], one = unitsLine?.text.match(/\d[\d,]*/), un = one ? num(one[0]) : null;
+      out.table = { offPeak: null, peak: null, total: r[2], mf, units: un, verified: un != null && close((r[2] - r[1]) * mf, un), estimated: false, note: null };
+    } else out.table = { offPeak: null, peak: null, total: null, mf, units, verified: false, estimated: false, note: `The meter table has ${rows.length} rows (meter replaced?). Type the new meter's present readings from the PDF.` };
+  }
+  // History: MONTH | MDI | UNITS | BILL | PAYMENT, in two blocks of six months side by side. Values are placed by column.
+  const months = items.filter(i => /^[A-Z0]{3}\d{2}$/.test(i.str.trim()) && histMonth(i.str.trim()));
+  const blocks = [...new Set(months.map(m => Math.round(m.x0 / 25)))].sort((a, b) => a - b).map(k => months.filter(m => Math.round(m.x0 / 25) === k));
+  const hist = new Map<string, HistoryLine>();
+  blocks.forEach((block, bi) => {
+    const left = Math.max(...block.map(m => m.x1)), right = bi + 1 < blocks.length ? Math.min(...blocks[bi + 1].map(m => m.x0)) : Infinity;
+    const top = Math.max(...block.map(m => m.y)) + 4, bottom = Math.min(...block.map(m => m.y)) - 4;
+    const vals = items.filter(i => i.page === block[0].page && i.x0 > left && i.x1 < right && i.y <= top && i.y >= bottom && /^-?\d[\d,]*(\.\d+)?$/.test(i.str.trim()));
+    // Column = right edge of the numbers (they are right-aligned); cluster within 12 pt.
+    const cols: number[] = [];
+    for (const v of [...vals].sort((a, b) => a.x1 - b.x1)) if (!cols.length || v.x1 - cols[cols.length - 1] > 12) cols.push(v.x1); else cols[cols.length - 1] = Math.max(cols[cols.length - 1], v.x1);
+    if (cols.length !== 4) return;
+    for (const m of block) {
+      const month = histMonth(m.str.trim())!;
+      const row: HistoryLine = { month, mdi: null, kwh: null, bill: null, payment: null };
+      for (const v of vals) if (Math.abs(v.y - m.y) <= 3) {
+        const c = cols.findIndex(x => Math.abs(x - v.x1) <= 12), n = Number(v.str.replace(/,/g, ''));
+        if (c === 0) row.mdi = n; else if (c === 1) row.kwh = n; else if (c === 2) row.bill = n; else if (c === 3) row.payment = n;
+      }
+      if (row.kwh != null) hist.set(month, row);
+    }
+  });
+  out.history = [...hist.values()].sort((a, b) => a.month.localeCompare(b.month));
+  return out;
+}
+
 export function parseBillItems(items: Item[]): BillFields {
   const lines = toLines(items.filter(i => i.str.trim()));
   const all = lines.map(l => l.text).join('\n');
@@ -353,7 +424,14 @@ export function parseBillItems(items: Item[]): BillFields {
   const clean = items.filter(i => i.str.trim());
   out.history = parseBillHistory(clean);
   if (out.history.length) out.found.push(`bill history (${out.history.length} months)`);
-  const table = parseLescoMdi(clean) ?? parseMeterTable(clean);
+  const web = parseWebBill(clean, lines);
+  if (web) {
+    out.consumerId ??= web.consumerId; out.billMonth ??= web.billMonth;
+    if (!out.readingDate && web.readingDate) out.readingDate = web.readingDate;
+    out.issueDate ??= web.issueDate;
+    if (!out.history.length && web.history.length) { out.history = web.history; out.found.push(`bill history (${web.history.length} months)`); }
+  }
+  const table = web?.table ?? parseLescoMdi(clean) ?? parseMeterTable(clean);
   if (table) {
     out.offPeak = table.offPeak; out.peak = table.peak; out.total = table.total; out.verified = table.verified; out.note = table.note; out.estimated = table.estimated;
     if (table.mf != null) out.mf = table.mf;
