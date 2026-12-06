@@ -267,3 +267,6 @@ select:focus,input:focus,textarea:focus{border-color:#a32ab5;box-shadow:0 0 0 3p
 .mg-due-table .photo-btn.done{background:#eef7f3;color:#16803c;border-color:#9fd3b5}
 .mg-due-more{margin-top:10px}
 @media (max-width:640px){.mg-due-chip{min-width:calc(50% - 5px)}.mg-due-tools select,.mg-due-tools input{flex:1;min-width:0}}
+.mg-visit .btn{display:inline-flex;align-items:center;gap:6px}
+.mg-visit-now td{background:#fff7ed}
+.mg-visit-flag{color:#c2410c!important;font-weight:800!important}

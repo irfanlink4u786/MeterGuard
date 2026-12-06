@@ -4,6 +4,7 @@ import { FileText, UploadCloud, X } from 'lucide-react';
 import { readBillPdf, openBillPdf, accountKey, type BillFields } from './billPdf';
 import { unzipSync } from 'fflate';
 import BillsDue from './BillsDue';
+import VisitPlan from './VisitPlan';
 
 type Bill = BillFields & { ocr: boolean };
 type BulkItem = { file: File; page?: number; pages?: number; site?: BillSite; matchedBy?: string; status: 'waiting' | 'reading' | 'saved' | 'review' | 'error'; text: string; bill?: Bill };
@@ -250,6 +251,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
   }
 
   return <div className="mg-bill">
+    <VisitPlan client={client} region={region} sites={sites} cycles={cycles} accounts={accounts} />
     <BillsDue region={region} sites={sites} cycles={cycles} accounts={accounts} siteDisco={siteDisco} />
     <section className="mg-reading-panel">
       <div className="mg-section-title"><FileText size={20} /> Read a DISCO bill PDF</div>
