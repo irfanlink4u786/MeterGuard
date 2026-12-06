@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, TrendingDown, TrendingUp, UploadCloud } from 'lucide-react';
 import { readTable } from './CorporateImport';
+import { nextOnDay, useReadingDays } from './readingDates';
 
 // One monthly loop: Overview -> High Bill Review (sub-region findings, Excel) -> Field Cases -> closed on next bill.
 
@@ -38,7 +39,7 @@ async function pages<T>(q: (a: number, b: number) => PromiseLike<{ data: T[] | n
 
 /** Billing of one sub-region with criteria, flags and findings for the latest month. */
 export function useHighBill(client: SupabaseClient, region: string) {
-  const [state, setState] = useState<{ loading: boolean; error: string; bills: Map<string, { grid: string; tl: string; m: Record<string, number> }>; crit: Map<string, { kwh: number; basis: string }>; findings: Finding[]; tableMissing: boolean }>({ loading: true, error: '', bills: new Map(), crit: new Map(), findings: [], tableMissing: false });
+  const [state, setState] = useState<{ uuid: Map<string, string>; cycles: { site_id: string; reading_date: string | null }[]; loading: boolean; error: string; bills: Map<string, { grid: string; tl: string; m: Record<string, number> }>; crit: Map<string, { kwh: number; basis: string }>; findings: Finding[]; tableMissing: boolean }>({ uuid: new Map(), cycles: [], loading: true, error: '', bills: new Map(), crit: new Map(), findings: [], tableMissing: false });
   const load = useCallback(async () => {
     setState(s => ({ ...s, loading: true, error: '' }));
     try {
@@ -46,7 +47,7 @@ export function useHighBill(client: SupabaseClient, region: string) {
         pages<{ site_id: string; grid: string | null; team_leader: string | null; months: Record<string, number> }>((a, b) => client.rpc('mg_region_billing', { p_region: region }).range(a, b)),
         pages<{ site_id: string; locked_kwh: number }>((a, b) => client.from('mg_master_hq_locked_criteria').select('site_id,locked_kwh').range(a, b)),
         pages<{ site_id: string; rms_kwh: number }>((a, b) => client.from('mg_master_rms_consumption').select('site_id,rms_kwh').range(a, b)),
-        pages<{ site_code: string; monthly_limit: number | null }>((a, b) => client.from('meter_sites').select('site_code,monthly_limit').eq('sub_region', region).range(a, b)),
+        pages<{ id: string; site_code: string; monthly_limit: number | null }>((a, b) => client.from('meter_sites').select('id,site_code,monthly_limit').eq('sub_region', region).range(a, b)),
         pages<{ site_id: string; grid: string | null; team_leader: string | null }>((a, b) => client.from('mg_site_db').select('site_id,grid,team_leader').eq('sub_region', region).range(a, b)),
       ]);
       const sdb = new Map(db.map(x => [x.site_id, x]));
@@ -59,7 +60,10 @@ export function useHighBill(client: SupabaseClient, region: string) {
       let findings: Finding[] = [], tableMissing = false;
       const f = await client.from('mg_high_bill_findings').select('*').eq('sub_region', region).limit(10000);
       if (f.error) tableMissing = /does not exist|schema cache/i.test(f.error.message); else findings = (f.data as Finding[]) ?? [];
-      setState({ loading: false, error: '', bills, crit, findings, tableMissing });
+      const uuid = new Map(sites.map(x => [String(x.site_code), x.id]));
+      const ids = [...new Set(findings.map(f => uuid.get(f.site_id)).filter((x): x is string => !!x))], cycles: { site_id: string; reading_date: string | null }[] = [];
+      for (let k = 0; k < ids.length; k += 150) cycles.push(...await pages<{ site_id: string; reading_date: string | null }>((a, b) => client.from('meter_billing_cycles').select('site_id,reading_date').in('site_id', ids.slice(k, k + 150)).range(a, b)));
+      setState({ uuid, cycles, loading: false, error: '', bills, crit, findings, tableMissing });
     } catch (e) { setState(s => ({ ...s, loading: false, error: e instanceof Error ? e.message : String(e) })); }
   }, [client, region]);
   useEffect(() => { void load(); }, [load]);
@@ -151,7 +155,7 @@ export function BillingOverview({ hb, region, onOpen }: { hb: HB; region: string
       {card('High Billing', nf(byCat('High Billing')), 'bill ≠ real consumption', 'info')}
     </div>
     <div className="hb-split">{SUBS.map(s => { const n = f.filter(x => x?.sub_category === s).length; return <div key={s} className={isActual(s) ? 'a' : 'b'}><small>{isActual(s) ? 'As per Actual' : 'High Billing'}</small><b>{n}</b>{s}</div>; })}</div>
-    <div className="hb-actions"><button type="button" className="primary" onClick={() => onOpen('hb-review')}><FileSpreadsheet size={16} /> Open Import &amp; Export RCA</button><button type="button" className="photo-btn" onClick={() => onOpen('hb-cases')}>Open Field Cases</button></div>
+    <div className="hb-actions"><button type="button" className="primary" onClick={() => onOpen('hb-review')}><FileSpreadsheet size={16} /> Open Import &amp; Export RCA</button><button type="button" className="photo-btn" onClick={() => onOpen('hb-cases')}>Open Summary &amp; Visit Plan</button></div>
 
     <h3 className="hb-h">3 · {monthLabel(month)} vs {monthLabel(pm)} by grid</h3>
     <div className="hb-table"><table><thead><tr><th>Grid</th><th>Team Lead</th><th>Billed sites</th><th>kWh</th><th>Change vs last month</th><th>High bills</th><th>Pending findings</th><th>kWh above criteria</th></tr></thead>
@@ -294,35 +298,46 @@ export function HighBillReview({ client, hb, region }: { client: SupabaseClient;
 
 // ---------------------------------------------------------------- Field Cases
 
-export function FieldCases({ hb, region }: { hb: HB; region: string }) {
-  const [sub, setSub] = useState<string>(SUBS[0]);
-  const [open, setOpen] = useState<'open' | 'closed'>('open');
+export function FieldCases({ client, hb, region }: { client: SupabaseClient; hb: HB; region: string }) {
+  const [sub, setSub] = useState<string>('All');
+  const readingDay = useReadingDays(client, region, hb.cycles);
   if (hb.loading) return <p className="hb-note">Loading…</p>;
   const all = hb.findings.filter(f => f.sub_category);
-  const list = all.filter(f => f.sub_category === sub && (open === 'open' ? f.status !== 'Closed' : f.status === 'Closed')).sort((a, b) => (b.excess_kwh ?? 0) - (a.excess_kwh ?? 0));
+  const now = Date.now(), DAY = 864e5;
   const fmap = new Map(hb.findings.map(f => [findingKey(f), f]));
-  // next bill after the finding month: did it come down below criteria +10%?
   const nextBill = (f: Finding) => { const [y, m] = f.billing_month.split('-').map(Number); const nm = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7); return hb.bills.get(f.site_id)?.m[nm] ?? null; };
+  const resolved = (f: Finding) => { const nb = nextBill(f); return nb != null && f.criteria_kwh != null && nb <= f.criteria_kwh * FLAG; };
+  // Visit plan: field reading within ±2 days of the site's next DISCO meter-reading date.
+  const visit = (f: Finding) => { const id = hb.uuid.get(f.site_id), rd = id ? readingDay(id) : null; if (!rd) return null; const t = nextOnDay(rd.day, now, 2); return t == null ? null : t; };
+  const win = (t: number) => { const d = (x: number) => new Date(x + 5 * 3600e3).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' }); return `${d(t - 2 * DAY)} – ${d(t + 2 * DAY)}`; };
+  const open = all.filter(f => !resolved(f));
+  const dueWeek = open.filter(f => { const t = visit(f); return t != null && t - 2 * DAY <= now + 7 * DAY; });
+  const list = (sub === 'All' ? all : all.filter(f => f.sub_category === sub)).sort((a, b) => Number(resolved(a)) - Number(resolved(b)) || (visit(a) ?? 9e15) - (visit(b) ?? 9e15) || (b.excess_kwh ?? 0) - (a.excess_kwh ?? 0));
   const asRows = (fs: Finding[]): SiteMonth[] => fs.map(f => ({ id: f.site_id, grid: f.grid ?? '', tl: f.team_leader ?? '', kwh: f.billed_kwh ?? 0, last: f.last_month_kwh, change: null, criteria: f.criteria_kwh, basis: f.criteria_basis ?? '', excess: f.excess_kwh ?? 0, flagged: true }));
+  const n = (c: string) => all.filter(f => f.category === c).length;
   return <div className="hb">
-    <div className="hb-subtabs">{SUBS.map(s => { const n = all.filter(f => f.sub_category === s && f.status !== 'Closed').length; return <button key={s} type="button" className={(sub === s ? 'on ' : '') + (isActual(s) ? 'a' : 'b')} onClick={() => setSub(s)}>{s}<b>{n}</b></button>; })}</div>
-    <div className="hb-bar">
-      <div className="hb-chips">{(['open', 'closed'] as const).map(k => <button key={k} type="button" className={open === k ? 'on' : ''} onClick={() => setOpen(k)}>{k === 'open' ? 'Open cases' : 'Closed'}</button>)}</div>
-      <button type="button" className="primary" disabled={!list.length} onClick={() => { const m = list[0]?.billing_month.slice(0, 7) ?? ''; void exportExcel(region, m, asRows(list.filter(f => f.billing_month.slice(0, 7) === m)), fmap, `Field_Cases_${sub.replace(/\s+/g, '_')}_${region.replace('Central-', 'C')}_${m}.xlsx`); }}><Download size={16} /> Export to Excel</button>
+    <div className="hb-kpis">
+      {card('Sites with RCA', nf(all.length), 'finding given by sub-region', 'info')}
+      {card('As per Actual', nf(n('As per Actual')), 'billed = meter reading', 'info')}
+      {card('High Billing', nf(n('High Billing')), 'bill ≠ real consumption', 'info')}
+      {card('Resolved on next bill', nf(all.length - open.length), 'back within criteria +10%', 'ok', <CheckCircle2 size={15} />)}
+      {card('Open cases', nf(open.length), `${nf(open.reduce((a, f) => a + (f.excess_kwh ?? 0), 0))} kWh excess`, 'bad', <AlertTriangle size={15} />)}
+      {card('Visits due in 7 days', nf(dueWeek.length), 'within DISCO reading window ±2 days', dueWeek.length ? 'bad' : 'ok')}
     </div>
-    <p className="hb-note">Field staff work these sites. To change a finding, edit the exported file and import it in Import & Export RCA. A case is resolved when the next bill is back within criteria +10%.</p>
-    <div className="hb-table"><table><thead><tr><th>Site</th><th>Grid</th><th>Team Lead</th><th>Bill month</th><th>Billed</th><th>Excess</th>{sub === 'Meter faulty' && <th>Fault</th>}<th>Finding</th><th>Next bill</th><th>Status</th></tr></thead>
-      <tbody>{list.map(f => { const nb = nextBill(f), down = nb != null && f.criteria_kwh != null && nb <= f.criteria_kwh * FLAG; return <tr key={findingKey(f)}>
-        <td><b>{f.site_id}</b></td><td>{f.grid}</td><td>{f.team_leader}</td><td>{monthLabel(f.billing_month)}</td><td>{nf(f.billed_kwh)}</td><td className="bad">{nf(f.excess_kwh)}</td>
-        {sub === 'Meter faulty' && <td>{f.meter_fault_type}</td>}
-        <td className="wrap">{f.remarks}</td>
-        <td className={nb == null ? '' : down ? 'ok' : 'bad'}>{nb == null ? 'awaited' : nf(nb) + (down ? ' ✓' : '')}</td><td><span className={'hb-tag ' + (f.status === 'Closed' ? 'ok' : 'info')}>{f.status}</span></td></tr>; })}
-        {!list.length && <tr><td colSpan={14} className="hb-empty">No {open} cases in {sub}.</td></tr>}</tbody></table></div>
+    <div className="hb-subtabs">{['All', ...SUBS].map(s => { const c = s === 'All' ? open.length : open.filter(f => f.sub_category === s).length; return <button key={s} type="button" className={(sub === s ? 'on ' : '') + (s === 'All' ? '' : isActual(s) ? 'a' : 'b')} onClick={() => setSub(s)}>{s === 'All' ? 'All reasons' : s}<b>{c}</b></button>; })}</div>
+    <div className="hb-bar"><span style={{ marginLeft: 0 }}>Open cases first, sorted by visit date. Visit window = site's next DISCO reading date ±2 days.</span>
+      <button type="button" className="primary" style={{ marginLeft: 'auto' }} disabled={!list.length} onClick={() => { const m = list[0]?.billing_month.slice(0, 7) ?? ''; void exportExcel(region, m, asRows(list.filter(f => f.billing_month.slice(0, 7) === m)), fmap, `Visit_Plan_${region.replace('Central-', 'C')}_${m}.xlsx`); }}><Download size={16} /> Export</button></div>
+    <div className="hb-table"><table><thead><tr><th>Site</th><th>Grid</th><th>Team Lead</th><th>Reason</th><th>Excess kWh</th><th>Visit window</th><th>Next bill</th></tr></thead>
+      <tbody>{list.map(f => { const nb = nextBill(f), ok = resolved(f), t = visit(f); return <tr key={findingKey(f)} title={f.remarks ?? ''}>
+        <td><b>{f.site_id}</b></td><td>{f.grid}</td><td>{f.team_leader}</td><td><span className={'hb-tag ' + (isActual(f.sub_category ?? '') ? 'ok' : 'pend')}>{f.sub_category}{f.meter_fault_type ? ' · ' + f.meter_fault_type : ''}</span></td>
+        <td className="bad">{nf(f.excess_kwh)}</td><td>{ok ? '—' : t == null ? 'Reading day unknown' : win(t)}</td>
+        <td className={nb == null ? '' : ok ? 'ok' : 'bad'}>{nb == null ? 'Awaited' : ok ? 'Resolved · ' + nf(nb) : 'Still high · ' + nf(nb)}</td></tr>; })}
+        {!list.length && <tr><td colSpan={7} className="hb-empty">No cases yet. Cases appear here after the sub-region imports its RCA.</td></tr>}</tbody></table></div>
   </div>;
 }
 
 /** The three linked tabs share one load of the sub-region's billing and findings. */
-export function HighBillArea({ client, region, tab, setTab }: { client: SupabaseClient; region: string; tab: 'hb-overview' | 'hb-review' | 'hb-cases'; setTab: (t: 'hb-overview' | 'hb-review' | 'hb-cases') => void }) {
+export function HighBillArea({ client, region, tab, setTab, uploads }: { client: SupabaseClient; region: string; tab: 'hb-overview' | 'hb-review' | 'hb-cases'; setTab: (t: 'hb-overview' | 'hb-review' | 'hb-cases') => void; uploads?: JSX.Element | null }) {
   const hb = useHighBill(client, region);
-  return tab === 'hb-overview' ? <BillingOverview hb={hb} region={region} onOpen={setTab} /> : tab === 'hb-review' ? <HighBillReview client={client} hb={hb} region={region} /> : <FieldCases hb={hb} region={region} />;
+  return tab === 'hb-overview' ? <BillingOverview hb={hb} region={region} onOpen={setTab} /> : tab === 'hb-review' ? <><HighBillReview client={client} hb={hb} region={region} />{uploads && <details className="hb-uploads"><summary>Data uploads (admin): billing history and Site DB</summary>{uploads}</details>}</> : <FieldCases client={client} hb={hb} region={region} />;
 }
