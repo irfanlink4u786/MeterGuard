@@ -13,6 +13,7 @@ export type BillFields = {
   mf: number | null;            // multiplying factor
   units: number | null;         // units billed this month
   reference: string | null;     // consumer reference number
+  consumerId?: string | null;   // DISCO consumer / customer ID
   found: string[];              // what was read, for the on-screen note
   hasText: boolean;
   verified: boolean;            // present - previous x MF matches the units printed on the bill
@@ -198,6 +199,54 @@ function parseMeterTable(items: Item[]): Table | null {
   return { offPeak: null, peak: null, total, mf: mfFound, units: uO, verified, note: null, estimated: false };
 }
 
+/**
+ * LESCO MDI bill "METER INFO": MF | KWH PREVIOUS | KWH PRESENT | KVARH PREVIOUS | KVARH PRESENT | MDI PRESENT,
+ * two rows (off-peak on top, peak below), then UNITS CONSUMED "(O)3266 (P)491" under the kWh columns.
+ * Only the kWh columns (the first PREVIOUS / PRESENT on the header line) are used.
+ */
+function parseLescoMdi(items: Item[]): Table | null {
+  const heads = items.filter(i => /^PRESENT$/i.test(i.str.trim()));
+  if (heads.length < 3) return null;
+  const headY = heads.sort((a, b) => a.x0 - b.x0)[0].y;
+  // OCR can report the same word twice at nearly the same spot: keep one per column.
+  const uniq = (xs: Item[]) => xs.sort((a, b) => a.x0 - b.x0).filter((x, i, arr) => i === 0 || x.x0 - arr[i - 1].x0 > 15);
+  const line = items.filter(i => Math.abs(i.y - headY) <= 4);
+  const pres = uniq(line.filter(i => /^PRESENT$/i.test(i.str.trim())));
+  const prevs = uniq(line.filter(i => /^PREVIOUS$/i.test(i.str.trim())));
+  const mfH = line.find(i => /^MF$/i.test(i.str.trim()));
+  // LESCO MDI layout: PREVIOUS PRESENT (kWh) PREVIOUS PRESENT (kVArh) PRESENT (MDI) on one header line.
+  if (pres.length < 3 || prevs.length < 2 || !(prevs[0].x0 < pres[0].x0 && pres[0].x0 < prevs[1].x0 && prevs[1].x0 < pres[1].x0)) return null;
+  const unitsH = items.filter(i => /^(UNITS|CONSUMED)/i.test(i.str.trim()) && i.y < headY && headY - i.y < 140).sort((a, b) => b.y - a.y)[0];
+  if (!unitsH) return null;
+  const inRows = (i: Item) => i.y < headY - 4 && i.y > unitsH.y + 6;
+  const col = (x0: number, x1: number) => items.filter(i => inRows(i) && center(i) >= x0 && center(i) <= x1)
+    .map(i => ({ y: i.y, v: numOf(i.str) })).filter((r): r is { y: number; v: number } => r.v != null).sort((a, b) => b.y - a.y);
+  const prevVals = col(prevs[0].x0 - 20, pres[0].x0 - 4), presVals = col(pres[0].x0 - 12, prevs[1].x0 - 4);
+  const mfVals = mfH ? col(mfH.x0 - 25, prevs[0].x0 - 21).map(r => r.v).filter(v => v > 0 && v <= 1000) : [];
+  // Units: the first "(O) n (P) m" on the units line (the kWh block is the left-most).
+  // The kWh units cell sits under MF / PREVIOUS / PRESENT; the KVARH units cell starts under the second PREVIOUS.
+  const uLine = items.filter(i => Math.abs(i.y - unitsH.y) <= 12 && i.x0 > unitsH.x1 && center(i) < prevs[1].x0 - 8).sort((a, b) => a.x0 - b.x0).map(i => i.str).join(' ');
+  // OCR reads 0 as O/Q/D and 8 as B in these grey cells; a wrong guess fails the units check below and goes to review.
+  const digits = (s: string) => num(s.replace(/[OoQD]/g, '0').replace(/[Il|]/g, '1').replace(/S/g, '5').replace(/B/g, '8'));
+  const um = uLine.match(/\(\s*[O0Q]\s*\)\s*([\dOoQDBSIl|,.]+)\s*\(?\s*P\s*\)?\s*([\dOoQDBSIl|,.]+)/);
+  const uO = um ? digits(um[1]) : null, uP = um ? digits(um[2]) : null;
+  if (presVals.length < 2) return null;
+  const mf = mfVals[0] ?? 1;
+  const close = (a: number, b: number) => Math.abs(a - b) <= Math.max(2, b * 0.002);
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  const [o, p] = presVals;
+  const units = uO != null && uP != null ? uO + uP : null;
+  const base = { offPeak: o.v, peak: p.v, total: r2(o.v + p.v), mf, units, estimated: false };
+  if (presVals.length > 2) return { ...base, verified: false, note: 'The meter table has more than two rows (meter replaced?). Check the readings on the bill.' };
+  if (prevVals.length < 2 || uO == null || uP == null) return { ...base, verified: false, note: 'Units on the bill could not be read, so the readings were not checked. Compare them with the PDF.' };
+  const same = o.v === prevVals[0].v && p.v === prevVals[1].v;
+  if (same && units! > 0) return { ...base, verified: false, estimated: true, note: `Meter not read: present readings equal last month's, yet ${units} units were billed (estimated / average billing). Raise with LESCO.` };
+  const verified = close((o.v - prevVals[0].v) * mf, uO) && close((p.v - prevVals[1].v) * mf, uP);
+  if (!verified) return { ...base, verified, note: 'Readings do not match the units on the bill. Check them on the PDF.' };
+  if (same) return { ...base, verified, note: 'Zero units on this bill: present = previous reading. The site is either off, disconnected or the meter is stuck — check before relying on it.' };
+  return { ...base, verified, note: null };
+}
+
 export function parseBillItems(items: Item[]): BillFields {
   const lines = toLines(items.filter(i => i.str.trim()));
   const all = lines.map(l => l.text).join('\n');
@@ -240,7 +289,10 @@ export function parseBillItems(items: Item[]): BillFields {
   const ref = all.match(/\b(\d{2})\s*(\d{5})\s*(\d{7})\s*([A-Z])?\b/);
   if (ref) out.reference = [ref[1], ref[2], ref[3], ref[4]].filter(Boolean).join(' ');
 
-  const table = parseMeterTable(items.filter(i => i.str.trim()));
+  const cid = valueNear(lines, /CONSUMER\s*ID|CUSTOMER\s*ID/i, /\b\d{6,10}\b/);
+  if (cid) out.consumerId = cid.match[0];
+  const clean = items.filter(i => i.str.trim());
+  const table = parseLescoMdi(clean) ?? parseMeterTable(clean);
   if (table) {
     out.offPeak = table.offPeak; out.peak = table.peak; out.total = table.total; out.verified = table.verified; out.note = table.note; out.estimated = table.estimated;
     if (table.mf != null) out.mf = table.mf;
@@ -274,32 +326,49 @@ export function parseBillItems(items: Item[]): BillFields {
   if (out.mf != null) out.found.push('MF');
   if (out.units != null) out.found.push('units');
   if (out.reference) out.found.push('reference number');
+  if (out.consumerId) out.found.push('consumer ID');
   return out;
 }
 
-/** Load the PDF with pdf.js (loaded only when a bill is chosen). Text bills are read directly; scanned or
- *  printed-as-image bills (most GEPCO bills) are drawn at 300 dpi and read with OCR in the browser. */
-export async function readBillPdf(file: File, onProgress?: (message: string) => void): Promise<BillFields & { ocr: boolean }> {
+type Read = BillFields & { ocr: boolean };
+type Ocr = { recognize: (c: HTMLCanvasElement) => Promise<{ data: { words: { text: string; confidence: number; bbox: { x0: number; x1: number; y0: number; y1: number } }[] } }>; terminate: () => Promise<unknown> };
+
+/** Grey table cells (LESCO) are hard for OCR: turn every light pixel white and the rest black. */
+function boostContrast(canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height), d = img.data;
+  for (let i = 0; i < d.length; i += 4) { const v = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] > 165 ? 255 : 0; d[i] = d[i + 1] = d[i + 2] = v; }
+  ctx.putImageData(img, 0, 0);
+}
+const score = (b: BillFields) => (b.verified ? 4 : 0) + (b.total != null ? 2 : 0) + (b.readingDate ? 1 : 0);
+
+/**
+ * Opens a bill PDF once so that each page can be read on its own: a merged PDF from the DISCO holds one bill per page.
+ * Text bills are read directly; scanned or image bills (GEPCO, LESCO web bills) are drawn at 300 dpi and read with OCR
+ * in the browser, first as they are and, when that does not give checked readings, again with the contrast boosted.
+ */
+export async function openBillPdf(file: File, onProgress?: (message: string) => void) {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const worker = (await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')).default;
   pdfjs.GlobalWorkerOptions.workerSrc = worker;
   const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
-  try {
-    const items: Item[] = [];
-    for (let p = 1; p <= Math.min(doc.numPages, 2); p++) {
-      const page = await doc.getPage(p);
-      const content = await page.getTextContent();
-      for (const raw of content.items) {
-        if (!('str' in raw)) continue;
-        const x = raw.transform[4], y = raw.transform[5];
-        items.push({ str: raw.str, x0: x, x1: x + (raw.width || raw.str.length * 4), y, page: p });
-      }
-    }
-    const direct = parseBillItems(items);
-    if (direct.hasText) return { ...direct, ocr: false };
+  let ocr: Ocr | null = null;
 
+  async function textItems(p: number): Promise<Item[]> {
+    const page = await doc.getPage(p);
+    const content = await page.getTextContent();
+    const items: Item[] = [];
+    for (const raw of content.items) {
+      if (!('str' in raw)) continue;
+      const x = raw.transform[4], y = raw.transform[5];
+      items.push({ str: raw.str, x0: x, x1: x + (raw.width || raw.str.length * 4), y, page: p });
+    }
+    return items;
+  }
+
+  async function ocrPage(p: number): Promise<Read> {
     onProgress?.('Scanned bill: preparing the page…');
-    const page = await doc.getPage(1);
+    const page = await doc.getPage(p);
     const scale = 300 / 72;
     const viewport = page.getViewport({ scale });
     const canvas = document.createElement('canvas');
@@ -308,20 +377,54 @@ export async function readBillPdf(file: File, onProgress?: (message: string) => 
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
     await page.render({ canvasContext: ctx, viewport }).promise;
     const pageHeight = viewport.height / scale;
-
-    const { createWorker, PSM } = await import('tesseract.js');
-    const base = new URL('ocr/', document.baseURI).href;
-    const ocr = await createWorker('eng', 1, {
-      workerPath: base + 'worker.min.js', corePath: base, langPath: base + 'lang', gzip: true,
-      logger: m => { if (m.status === 'recognizing text') onProgress?.(`Reading scanned bill… ${Math.round(m.progress * 100)}%`); else if (/loading|initializ/i.test(m.status)) onProgress?.('Scanned bill: loading the text reader…'); },
-    });
-    try {
-      await ocr.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
-      const { data } = await ocr.recognize(canvas);
+    if (!ocr) {
+      const { createWorker, PSM } = await import('tesseract.js');
+      const base = new URL('ocr/', document.baseURI).href;
+      const w = await createWorker('eng', 1, {
+        workerPath: base + 'worker.min.js', corePath: base, langPath: base + 'lang', gzip: true,
+        logger: m => { if (m.status === 'recognizing text') onProgress?.(`Reading scanned bill… ${Math.round(m.progress * 100)}%`); else if (/loading|initializ/i.test(m.status)) onProgress?.('Scanned bill: loading the text reader…'); },
+      });
+      await w.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
+      ocr = w as unknown as Ocr;
+    }
+    const run = async () => {
+      const { data } = await ocr!.recognize(canvas);
       const words: Item[] = data.words.filter(w => w.text.trim() && w.confidence > 5).map(w => ({
         str: w.text, x0: w.bbox.x0 / scale, x1: w.bbox.x1 / scale, y: pageHeight - (w.bbox.y0 + w.bbox.y1) / 2 / scale, page: 1,
       }));
-      return { ...parseBillItems(words), ocr: true };
-    } finally { await ocr.terminate(); }
-  } finally { await doc.destroy(); }
+      return parseBillItems(words);
+    };
+    const first = await run();
+    if (first.verified && first.readingDate) return { ...first, ocr: true };
+    onProgress?.('Reading the bill again with stronger contrast…');
+    boostContrast(canvas);
+    const second = await run();
+    return { ...(score(second) >= score(first) ? second : first), ocr: true };
+  }
+
+  return {
+    pages: doc.numPages,
+    /** One page as one bill. */
+    async readPage(p: number): Promise<Read> {
+      const direct = parseBillItems(await textItems(p));
+      return direct.hasText ? { ...direct, ocr: false } : ocrPage(p);
+    },
+    /** The whole PDF as one bill (text bills may run over two pages). */
+    async readWhole(): Promise<Read> {
+      const items: Item[] = [];
+      for (let p = 1; p <= Math.min(doc.numPages, 2); p++) items.push(...await textItems(p));
+      const direct = parseBillItems(items);
+      return direct.hasText ? { ...direct, ocr: false } : ocrPage(1);
+    },
+    async close() { if (ocr) await ocr.terminate(); await doc.destroy(); },
+  };
 }
+
+/** Reads a single bill PDF. */
+export async function readBillPdf(file: File, onProgress?: (message: string) => void): Promise<Read> {
+  const pdf = await openBillPdf(file, onProgress);
+  try { return await pdf.readWhole(); } finally { await pdf.close(); }
+}
+
+/** Account numbers as stored: digits only. */
+export const accountKey = (s: string | null | undefined) => (s ?? '').replace(/\D/g, '');
