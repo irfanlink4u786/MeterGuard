@@ -33,6 +33,7 @@ export type ReadingDay = { day: number; how: string };
 export function useReadingDays(client: SupabaseClient | null, region: string, cycles: { site_id: string; reading_date: string | null }[]) {
   const [acc, setAcc] = useState<Acc[]>([]);
   const [sched, setSched] = useState<Sched[]>([]);
+  const [master, setMaster] = useState<Map<string, number>>(() => new Map());
   useEffect(() => {
     if (!client) return;
     let live = true;
@@ -44,7 +45,15 @@ export function useReadingDays(client: SupabaseClient | null, region: string, cy
         all.push(...data); if (data.length < 1000) break;
       }
       const { data: s } = await client.from('meter_reading_schedule').select('disco,batch,reading_day');
-      if (live) { setAcc(all); setSched(s ?? []); }
+      // Reading date master: each site's latest DISCO reading day, kept up to date by the database on every saved bill.
+      const m = new Map<string, number>();
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await client.from('mg_site_reading_dates').select('site_id,last_reading_date').range(from, from + 999);
+        if (error || !data) break;
+        for (const r of data) if (r.last_reading_date) m.set(r.site_id as string, Date.parse(r.last_reading_date + 'T12:00:00+05:00'));
+        if (data.length < 1000) break;
+      }
+      if (live) { setAcc(all); setSched(s ?? []); setMaster(m); }
     })();
     return () => { live = false; };
   }, [client]);
@@ -54,6 +63,7 @@ export function useReadingDays(client: SupabaseClient | null, region: string, cy
   const byId = new Map(acc.map(a => [a.site_id, a]));
   const key = (a?: Acc) => a?.reference_no?.length === 14 ? `${(a.disco || regionDisco).toUpperCase()}|${a.reference_no.slice(0, 2)}` : null;
   const lastRead = new Map<string, number>();
+  for (const [id, t] of master) lastRead.set(id, t);
   for (const c of cycles) if (c.reading_date) { const t = Date.parse(c.reading_date); if (t > (lastRead.get(c.site_id) ?? 0)) lastRead.set(c.site_id, t); }
   const batch = new Map<string, ReadingDay>();
   for (const s of sched) batch.set(`${s.disco.toUpperCase()}|${s.batch}`, { day: s.reading_day, how: `${s.disco} batch ${s.batch} read around day ${s.reading_day}` });
@@ -67,5 +77,5 @@ export function useReadingDays(client: SupabaseClient | null, region: string, cy
     const k = key(byId.get(siteId));
     return k ? batch.get(k) ?? null : null;
   };
-  }, [acc, sched, cycles, region]);
+  }, [acc, sched, cycles, region, master]);
 }
