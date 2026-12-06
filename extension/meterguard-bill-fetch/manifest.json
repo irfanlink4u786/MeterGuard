@@ -1,9 +1,14 @@
 {
   "manifest_version": 3,
   "name": "MeterGuard Bill Fetch",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Opens each site's DISCO web bill with its reference number filled in, and sends the bill to MeterGuard as a PDF once it is shown. The CAPTCHA is always typed by you.",
-  "permissions": ["debugger", "tabs", "storage"],
+  "permissions": [
+    "debugger",
+    "tabs",
+    "storage",
+    "activeTab"
+  ],
   "host_permissions": [
     "https://bill.pitc.com.pk/*",
     "https://bill.lesco.gov.pk/*",
@@ -13,10 +18,41 @@
     "https://*.vercel.app/*",
     "http://localhost/*"
   ],
-  "background": { "service_worker": "background.js" },
+  "background": {
+    "service_worker": "background.js"
+  },
   "content_scripts": [
-    { "matches": ["https://bill.pitc.com.pk/*", "https://bill.lesco.gov.pk/*", "https://bill.lesco.gov.pk:36269/*", "https://bill.lesco.gov.pk:36260/*"], "js": ["bill.js"], "run_at": "document_idle" },
-    { "matches": ["https://meterguard-51oi-three.vercel.app/*", "https://*.vercel.app/*", "http://localhost/*"], "js": ["meterguard.js"], "run_at": "document_start" }
+    {
+      "matches": [
+        "https://bill.pitc.com.pk/*",
+        "https://bill.lesco.gov.pk/*",
+        "https://bill.lesco.gov.pk:36269/*",
+        "https://bill.lesco.gov.pk:36260/*"
+      ],
+      "js": [
+        "bill.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://meterguard-51oi-three.vercel.app/*",
+        "https://*.vercel.app/*",
+        "http://localhost/*"
+      ],
+      "js": [
+        "meterguard.js"
+      ],
+      "run_at": "document_start"
+    }
   ],
-  "icons": { "128": "icon128.png" }
+  "icons": {
+    "128": "icon128.png"
+  },
+  "action": {
+    "default_title": "Save this bill to MeterGuard",
+    "default_icon": {
+      "128": "icon128.png"
+    }
+  }
 }

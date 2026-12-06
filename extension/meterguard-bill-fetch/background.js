@@ -69,3 +69,23 @@ chrome.tabs.onCreated.addListener(async tab => {
   const jobs = await getJobs(), job = jobs[tab.openerTabId];
   if (job) { await setJob(tab.id, job); await setJob(tab.openerTabId, null); }
 });
+
+// Toolbar button: saves the bill on the current tab, however it was opened.
+async function appTab() {
+  const tabs = await chrome.tabs.query({ url: ['https://meterguard-51oi-three.vercel.app/*', 'https://*.vercel.app/*', 'http://localhost/*'] });
+  return tabs.find(t => /meterguard/i.test(t.url || '')) || tabs[0] || null;
+}
+async function badge(tabId, text, color, title) {
+  await chrome.action.setBadgeBackgroundColor({ tabId, color }).catch(() => {});
+  await chrome.action.setBadgeText({ tabId, text }).catch(() => {});
+  if (title) await chrome.action.setTitle({ tabId, title }).catch(() => {});
+}
+chrome.action.onClicked.addListener(async tab => {
+  if (!/^https:\/\/bill\.(pitc\.com\.pk|lesco\.gov\.pk)/.test(tab.url || '')) { await badge(tab.id, '?', '#b45309', 'Open a DISCO web bill first, then click to save it to MeterGuard.'); return; }
+  const app = await appTab();
+  if (!app) { await badge(tab.id, '!', '#b91c1c', 'Open MeterGuard → Fetch Latest Bills (Web) in another tab, then click again.'); return; }
+  await badge(tab.id, '…', '#164d43', 'Saving to MeterGuard…');
+  const jobs = await getJobs(), job = jobs[tab.id];
+  await capture(tab.id, job ? job : { appTab: app.id, site: null, closeTab: false }, tab.url);
+  await badge(tab.id, '✓', '#15803d', 'Sent to MeterGuard — see Fetch Latest Bills (Web).');
+});
