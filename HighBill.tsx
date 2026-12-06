@@ -172,7 +172,7 @@ export function BillingOverview({ hb, region, onOpen }: { hb: HB; region: string
 // ---------------------------------------------------------------- Excel format
 
 const HEAD_PRE = ['Site ID', 'Sub-Region', 'Grid', 'Team Lead', 'Billing Month', 'Billed kWh', 'Last Month kWh', 'Change %', 'Criteria kWh', 'Criteria Basis', 'Excess kWh'];
-const HEAD_FILL = ['Category', 'Reason', 'Meter Fault Type', 'Finding Remarks', 'Field Total Reading', 'Field Reading Date', 'DISCO Billed Reading', 'Evidence Ref', 'Action Required', 'Action Owner', 'Target Date', 'Status', 'Closing Remarks'];
+const HEAD_FILL = ['Category', 'Reason', 'Meter Fault Type', 'Finding Remarks'];
 
 async function exportExcel(region: string, month: string, rows: SiteMonth[], fmap: Map<string, Finding>, name: string) {
   const ExcelJS = (await import('exceljs')).default;
@@ -181,7 +181,7 @@ async function exportExcel(region: string, month: string, rows: SiteMonth[], fma
   const lists = wb.addWorksheet('Lists', { state: 'veryHidden' });
   [CATEGORIES, SUBS, FAULTS, STATUSES].forEach((l, c) => l.forEach((v, r) => { lists.getCell(r + 1, c + 1).value = v; }));
   ws.columns = [...HEAD_PRE, ...HEAD_FILL].map(h => ({ header: h, key: h, width: Math.max(12, h.length + 4) }));
-  ws.getColumn('Finding Remarks').width = 42; ws.getColumn('Action Required').width = 30; ws.getColumn('Reason').width = 26; ws.getColumn('Closing Remarks').width = 30;
+  ws.getColumn('Finding Remarks').width = 42; ws.getColumn('Reason').width = 26;
   ws.getRow(1).height = 30;
   ws.getRow(1).eachCell((c, i) => {
     c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
@@ -193,37 +193,28 @@ async function exportExcel(region: string, month: string, rows: SiteMonth[], fma
       'Site ID': Number(r.id) || r.id, 'Sub-Region': region, Grid: r.grid, 'Team Lead': r.tl, 'Billing Month': month, 'Billed kWh': r.kwh, 'Last Month kWh': r.last ?? '',
       'Change %': r.change == null ? '' : Number(r.change.toFixed(1)), 'Criteria kWh': r.criteria == null ? '' : Math.round(r.criteria), 'Criteria Basis': r.basis, 'Excess kWh': Math.round(r.excess),
       Category: f?.category ?? '', Reason: f?.sub_category ?? '', 'Meter Fault Type': f?.meter_fault_type ?? '', 'Finding Remarks': f?.remarks ?? '',
-      'Field Total Reading': f?.field_total_reading ?? '', 'Field Reading Date': f?.field_reading_date ?? '', 'DISCO Billed Reading': f?.disco_billed_reading ?? '', 'Evidence Ref': f?.evidence_ref ?? '',
-      'Action Required': f?.action_required ?? '', 'Action Owner': f?.action_owner ?? '', 'Target Date': f?.target_date ?? '', Status: f?.status ?? 'Pending finding', 'Closing Remarks': f?.closing_remarks ?? '',
     });
   }
   const n = rows.length + 1, col = (h: string) => ws.getColumn(h).letter;
   const dv = (h: string, ref: string) => { for (let i = 2; i <= Math.max(n, 2); i++) ws.getCell(`${col(h)}${i}`).dataValidation = { type: 'list', allowBlank: true, formulae: [ref], showErrorMessage: true, errorTitle: 'Choose from the list', error: 'Pick a value from the dropdown.' }; };
-  dv('Category', `Lists!$A$1:$A$${CATEGORIES.length}`); dv('Reason', `Lists!$B$1:$B$${SUBS.length}`); dv('Meter Fault Type', `Lists!$C$1:$C$${FAULTS.length}`); dv('Status', `Lists!$D$1:$D$${STATUSES.length}`);
+  dv('Category', `Lists!$A$1:$A$${CATEGORIES.length}`); dv('Reason', `Lists!$B$1:$B$${SUBS.length}`); dv('Meter Fault Type', `Lists!$C$1:$C$${FAULTS.length}`);
   for (let i = 2; i <= n; i++) {
     const row = ws.getRow(i);
     for (let c = 1; c <= HEAD_PRE.length; c++) row.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F4F3' } };
-    for (const h of ['Billed kWh', 'Last Month kWh', 'Criteria kWh', 'Excess kWh', 'Field Total Reading', 'DISCO Billed Reading']) row.getCell(h).numFmt = '#,##0';
+    for (const h of ['Billed kWh', 'Last Month kWh', 'Criteria kWh', 'Excess kWh']) row.getCell(h).numFmt = '#,##0';
   }
-  ws.autoFilter = { from: 'A1', to: `${col('Closing Remarks')}1` };
+  ws.autoFilter = { from: 'A1', to: `${col('Finding Remarks')}1` };
   const help = wb.addWorksheet('How to fill');
   help.getColumn(1).width = 30; help.getColumn(2).width = 90;
   [['Grey columns', 'Filled by Meter Guard. Do not change.'], ['Category', 'As per Actual = DISCO billed exactly what the meter shows. High Billing = bill does not match real consumption.'],
    ['As per Actual → CP theft by owner', 'Meter is correct; owner is taking power from the CP connection.'], ['As per Actual → Network expansion', 'No theft; load increased (new technology, rectifiers, AC). Criteria revision needed.'],
    ['As per Actual → Not identified yet', 'Billed as per meter but cause not found; field visit needed.'], ['High Billing → Meter faulty', 'Choose Meter Fault Type: Meter burnt, Direct connection or Meter display faulty.'],
-   ['High Billing → Excessive units charged', 'Meter reading on site differs from the reading the DISCO billed. Fill Field Total Reading, its date, and DISCO Billed Reading.'],
-   ['High Billing → Other', 'Anything else. Finding Remarks required.'], ['Status', 'Pending finding → Finding given → Field verification → Action taken → Closed (bill came down).'],
-   ['Dates', 'Use dd-mmm-yyyy or yyyy-mm-dd.'], ['Import', 'Upload this same file in Meter Guard → High Bill Review → Import findings.']].forEach((r, i) => { help.getCell(i + 1, 1).value = r[0]; help.getCell(i + 1, 1).font = { bold: true }; help.getCell(i + 1, 2).value = r[1]; help.getCell(i + 1, 2).alignment = { wrapText: true }; });
+   ['High Billing → Excessive units charged', 'Meter reading on site differs from the reading the DISCO billed.'],
+   ['High Billing → Other', 'Anything else. Finding Remarks required.'], ['Import', 'Upload this same file in Meter Guard → High Bill Review → Import findings.']].forEach((r, i) => { help.getCell(i + 1, 1).value = r[0]; help.getCell(i + 1, 1).font = { bold: true }; help.getCell(i + 1, 2).value = r[1]; help.getCell(i + 1, 2).alignment = { wrapText: true }; });
   const buf = await wb.xlsx.writeBuffer();
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = name; a.click(); URL.revokeObjectURL(a.href);
 }
 
-const excelDate = (v: string) => {
-  const t = String(v ?? '').trim(); if (!t) return null;
-  if (/^\d{4,5}(\.\d+)?$/.test(t)) { const d = new Date(Date.UTC(1899, 11, 30) + Number(t) * 864e5); return d.toISOString().slice(0, 10); }
-  const d = new Date(t); return isNaN(d.getTime()) ? undefined : new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
-};
-const numOrNull = (v: string) => { const t = String(v ?? '').replace(/,/g, '').trim(); if (!t) return null; const n = Number(t); return Number.isFinite(n) ? n : undefined; };
 const pick = <T extends string>(list: readonly T[], v: string) => { const t = String(v ?? '').trim().toLowerCase(); if (!t) return null; return list.find(x => x.toLowerCase() === t) ?? list.find(x => x.toLowerCase().startsWith(t)) ?? undefined; };
 
 // ---------------------------------------------------------------- High Bill Review
@@ -256,9 +247,7 @@ export function HighBillReview({ client, hb, region }: { client: SupabaseClient;
         if (!s && m === month) { errors.push(`Row ${line}: site ${id} has no ${monthLabel(month)} bill in ${region}.`); return; }
         const sub = pick(SUBS, get(r, 'Reason'));
         let cat = pick(CATEGORIES, get(r, 'Category'));
-        const fault = pick(FAULTS, get(r, 'Meter Fault Type')), status = pick(STATUSES, get(r, 'Status'));
-        const fr = numOrNull(get(r, 'Field Total Reading')), dr = numOrNull(get(r, 'DISCO Billed Reading'));
-        const frd = excelDate(get(r, 'Field Reading Date')), td = excelDate(get(r, 'Target Date'));
+        const fault = pick(FAULTS, get(r, 'Meter Fault Type'));
         const remarks = get(r, 'Finding Remarks');
         const bad = (msg: string) => errors.push(`Row ${line} (${id}): ${msg}`);
         if (sub === undefined) return bad('Reason is not in the list.');
@@ -269,18 +258,14 @@ export function HighBillReview({ client, hb, region }: { client: SupabaseClient;
         if (sub && !remarks) return bad('Finding Remarks are required.');
         if (sub === 'Meter faulty' && !fault) return bad('Choose a Meter Fault Type for Meter faulty.');
         if (fault === undefined) return bad('Meter Fault Type is not in the list.');
-        if (status === undefined) return bad('Status is not in the list.');
-        if (fr === undefined || dr === undefined) return bad('Readings must be numbers.');
-        if (frd === undefined || td === undefined) return bad('Dates are not valid.');
-        if (sub === 'Excessive units charged' && (fr == null || dr == null)) return bad('Excessive units charged needs Field Total Reading and DISCO Billed Reading.');
         const old = fmap.get(id + '|' + m);
         recs.push({
           site_id: id, billing_month: m + '-01', sub_region: region, grid: s?.grid ?? old?.grid ?? null, team_leader: s?.tl ?? old?.team_leader ?? null,
           billed_kwh: s?.kwh ?? old?.billed_kwh ?? null, last_month_kwh: s?.last ?? old?.last_month_kwh ?? null, criteria_kwh: s?.criteria ?? old?.criteria_kwh ?? null, criteria_basis: s?.basis ?? old?.criteria_basis ?? null, excess_kwh: s?.excess ?? old?.excess_kwh ?? null,
           category: cat ?? null, sub_category: sub ?? null, meter_fault_type: fault ?? null, remarks: remarks || null,
-          field_total_reading: fr ?? null, field_reading_date: frd ?? null, disco_billed_reading: dr ?? null, evidence_ref: get(r, 'Evidence Ref') || null,
-          action_required: get(r, 'Action Required') || null, action_owner: get(r, 'Action Owner') || null, target_date: td ?? null,
-          status: status ?? (sub ? (old?.status && old.status !== 'Pending finding' ? old.status : 'Finding given') : 'Pending finding'), closing_remarks: get(r, 'Closing Remarks') || null, updated_at: new Date().toISOString(),
+          field_total_reading: old?.field_total_reading ?? null, field_reading_date: old?.field_reading_date ?? null, disco_billed_reading: old?.disco_billed_reading ?? null, evidence_ref: old?.evidence_ref ?? null,
+          action_required: old?.action_required ?? null, action_owner: old?.action_owner ?? null, target_date: old?.target_date ?? null,
+          status: sub ? (old?.status && old.status !== 'Pending finding' ? old.status : 'Finding given') : 'Pending finding', closing_remarks: old?.closing_remarks ?? null, updated_at: new Date().toISOString(),
         });
       });
       if (errors.length) { setNote({ kind: 'bad', text: `Import stopped: ${errors.length} row(s) need correction. Nothing was saved.`, errors: errors.slice(0, 40) }); return; }
@@ -316,7 +301,6 @@ export function FieldCases({ hb, region }: { hb: HB; region: string }) {
   if (hb.loading) return <p className="hb-note">Loading…</p>;
   const all = hb.findings.filter(f => f.sub_category);
   const list = all.filter(f => f.sub_category === sub && (open === 'open' ? f.status !== 'Closed' : f.status === 'Closed')).sort((a, b) => (b.excess_kwh ?? 0) - (a.excess_kwh ?? 0));
-  const today = new Date().toISOString().slice(0, 10);
   const fmap = new Map(hb.findings.map(f => [findingKey(f), f]));
   // next bill after the finding month: did it come down below criteria +10%?
   const nextBill = (f: Finding) => { const [y, m] = f.billing_month.split('-').map(Number); const nm = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7); return hb.bills.get(f.site_id)?.m[nm] ?? null; };
@@ -325,14 +309,14 @@ export function FieldCases({ hb, region }: { hb: HB; region: string }) {
     <div className="hb-subtabs">{SUBS.map(s => { const n = all.filter(f => f.sub_category === s && f.status !== 'Closed').length; return <button key={s} type="button" className={(sub === s ? 'on ' : '') + (isActual(s) ? 'a' : 'b')} onClick={() => setSub(s)}>{s}<b>{n}</b></button>; })}</div>
     <div className="hb-bar">
       <div className="hb-chips">{(['open', 'closed'] as const).map(k => <button key={k} type="button" className={open === k ? 'on' : ''} onClick={() => setOpen(k)}>{k === 'open' ? 'Open cases' : 'Closed'}</button>)}</div>
-      <button type="button" className="primary" disabled={!list.length} onClick={() => { const m = list[0]?.billing_month.slice(0, 7) ?? ''; void exportExcel(region, m, asRows(list.filter(f => f.billing_month.slice(0, 7) === m)), fmap, `Field_Cases_${sub.replace(/\s+/g, '_')}_${region.replace('Central-', 'C')}_${m}.xlsx`); }}><Download size={16} /> Export to update status</button>
+      <button type="button" className="primary" disabled={!list.length} onClick={() => { const m = list[0]?.billing_month.slice(0, 7) ?? ''; void exportExcel(region, m, asRows(list.filter(f => f.billing_month.slice(0, 7) === m)), fmap, `Field_Cases_${sub.replace(/\s+/g, '_')}_${region.replace('Central-', 'C')}_${m}.xlsx`); }}><Download size={16} /> Export to Excel</button>
     </div>
-    <p className="hb-note">Field staff work these sites. Update Action, Owner, Target Date and Status in the exported file and import it in High Bill Review. A case is closed when the next bill is back within criteria.</p>
-    <div className="hb-table"><table><thead><tr><th>Site</th><th>Grid</th><th>Team Lead</th><th>Bill month</th><th>Billed</th><th>Excess</th>{sub === 'Meter faulty' && <th>Fault</th>}{sub === 'Excessive units charged' && <><th>Field reading</th><th>DISCO reading</th></>}<th>Finding</th><th>Action</th><th>Owner</th><th>Target</th><th>Next bill</th><th>Status</th></tr></thead>
-      <tbody>{list.map(f => { const nb = nextBill(f), late = f.target_date && f.target_date < today && f.status !== 'Closed', down = nb != null && f.criteria_kwh != null && nb <= f.criteria_kwh * FLAG; return <tr key={findingKey(f)}>
+    <p className="hb-note">Field staff work these sites. To change a finding, edit the exported file and import it in High Bill Review. A case is resolved when the next bill is back within criteria +10%.</p>
+    <div className="hb-table"><table><thead><tr><th>Site</th><th>Grid</th><th>Team Lead</th><th>Bill month</th><th>Billed</th><th>Excess</th>{sub === 'Meter faulty' && <th>Fault</th>}<th>Finding</th><th>Next bill</th><th>Status</th></tr></thead>
+      <tbody>{list.map(f => { const nb = nextBill(f), down = nb != null && f.criteria_kwh != null && nb <= f.criteria_kwh * FLAG; return <tr key={findingKey(f)}>
         <td><b>{f.site_id}</b></td><td>{f.grid}</td><td>{f.team_leader}</td><td>{monthLabel(f.billing_month)}</td><td>{nf(f.billed_kwh)}</td><td className="bad">{nf(f.excess_kwh)}</td>
-        {sub === 'Meter faulty' && <td>{f.meter_fault_type}</td>}{sub === 'Excessive units charged' && <><td>{nf(f.field_total_reading, 2)}</td><td>{nf(f.disco_billed_reading, 2)}</td></>}
-        <td className="wrap">{f.remarks}</td><td className="wrap">{f.action_required}</td><td>{f.action_owner}</td><td className={late ? 'bad' : ''}>{f.target_date ?? '—'}{late ? ' · overdue' : ''}</td>
+        {sub === 'Meter faulty' && <td>{f.meter_fault_type}</td>}
+        <td className="wrap">{f.remarks}</td>
         <td className={nb == null ? '' : down ? 'ok' : 'bad'}>{nb == null ? 'awaited' : nf(nb) + (down ? ' ✓' : '')}</td><td><span className={'hb-tag ' + (f.status === 'Closed' ? 'ok' : 'info')}>{f.status}</span></td></tr>; })}
         {!list.length && <tr><td colSpan={14} className="hb-empty">No {open} cases in {sub}.</td></tr>}</tbody></table></div>
   </div>;
