@@ -23,14 +23,29 @@
   document.documentElement.appendChild(style);
 
   const captchaBox = () => [...document.querySelectorAll('input[type=text],input:not([type])')].find(i => visible(i) && /captcha|code|verif/i.test(i.name + ' ' + i.id + ' ' + (i.placeholder || '')));
-  const text = () => (document.body ? document.body.innerText : '').toUpperCase();
+  // The bill can sit in a frame of the page (LESCO): read the frames too.
+  const frames = () => [...document.querySelectorAll('iframe,frame')].map(f => { try { return { f, doc: f.contentDocument }; } catch { return { f, doc: null }; } });
+  const ownText = () => (document.body ? document.body.innerText : '').toUpperCase();
+  const text = () => [ownText(), ...frames().map(x => x.doc && x.doc.body ? x.doc.body.innerText.toUpperCase() : '')].join('\n');
   const digits = s => (s || '').replace(/\D/g, '');
 
-  const isBill = () => {
-    const t = text();
+  const isBill = (t = text()) => {
     return /REFERENCE\s*NO/.test(t) && /(UNITS\s*CONSUMED|PRESENT\s*READING|PREVIOUS\s*READING|METER\s*NO|BILL\s*MONTH)/.test(t) && /(PAYABLE|DUE\s*DATE|BILL\s*MONTH)/.test(t);
   };
-  const billShown = isBill();
+  // The bill may still be loading: give it a few seconds before deciding what page this is.
+  let billShown = isBill();
+  for (let i = 0; !billShown && i < 12 && !document.getElementById('searchTextBox'); i++) { await new Promise(r => setTimeout(r, 500)); billShown = isBill(); }
+  // Bill only inside a frame: open the frame as the page itself, so the whole bill prints to PDF.
+  if (billShown && !isBill(ownText())) {
+    const fr = frames().find(x => x.doc && x.doc.body && isBill(x.doc.body.innerText.toUpperCase()));
+    const src = fr && fr.f.src;
+    if (src && /^https?:/.test(src) && sessionStorage.getItem('mg-frame') !== src) {
+      sessionStorage.setItem('mg-frame', src);
+      banner('opening the bill…');
+      location.href = src;
+      return;
+    }
+  }
 
   // 1. PITC search form: fill the reference, choose U/R, focus the CAPTCHA.
   const search = document.getElementById('searchTextBox');
@@ -61,7 +76,7 @@
   // 3. LESCO customer menu after the CAPTCHA: open the bill once.
   if (!billShown) {
     const links = [...document.querySelectorAll('a,input[type=submit],input[type=button],button')].filter(visible);
-    const go = links.find(l => /(view|print|duplicate|web)\W*(\w+\W*)?bill/i.test(l.innerText || l.value || ''));
+    const go = links.find(l => { const t = l.innerText || l.value || ''; return !/print/i.test(t) && /(view|duplicate|web|current)\W*(\w+\W*)?bill/i.test(t); });
     const key = 'mg-clicked:' + location.pathname;
     if (go && !sessionStorage.getItem(key)) {
       sessionStorage.setItem(key, '1');
