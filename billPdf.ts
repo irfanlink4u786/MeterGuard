@@ -252,7 +252,7 @@ export type HistoryLine = { month: string; kwh: number | null; mdi: number | nul
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 /** "SEP25" (OCR may read O as 0) -> "2025-09". */
 function histMonth(s: string): string | null {
-  const m = s.trim().toUpperCase().match(/^([A-Z0]{3,4})(\d{2})$/);
+  const m = s.trim().toUpperCase().match(/^([A-Z0]{3,4})[-' ]?(\d{2})$/);
   if (!m) return null;
   const i = MON.indexOf(m[1].slice(-3).replace(/0/g, 'O'));
   return i < 0 ? null : `20${m[2]}-${String(i + 1).padStart(2, '0')}`;
@@ -265,7 +265,7 @@ export function parseBillHistory(items: Item[]): HistoryLine[] {
   const months = items.filter(i => /^MONTH$/i.test(i.str.trim()));
   for (const mh of months) {
     const line = items.filter(i => Math.abs(i.y - mh.y) <= 4);
-    const kwh = line.filter(i => /^KWH/i.test(i.str.trim()));
+    const kwh = line.filter(i => /^(KWH|UNITS?$)/i.test(i.str.trim()));
     if (!kwh.length) continue;
     const heads = line.filter(i => /^MONTH$/i.test(i.str.trim())).sort((a, b) => a.x0 - b.x0);
     const col = (re: RegExp) => line.filter(i => re.test(i.str.trim())).map(center);

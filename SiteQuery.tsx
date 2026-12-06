@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { ExternalLink, FileText, Search } from 'lucide-react';
+import { Download, ExternalLink, FileText, Search } from 'lucide-react';
 
 type Site = { id: string; site_code: string; site_name: string | null; grid: string | null; sub_region: string | null; cluster_owner: string | null; monthly_limit: number | null; disco: string | null; revenue_category: string | null; priority: string | null };
 type Account = { disco: string | null; consumer_id: string | null; reference_no: string | null; source: string | null };
@@ -27,6 +27,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
   const [cycles, setCycles] = useState<Cycle[]>([]);
   const [readings, setReadings] = useState<Reading[]>([]);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [dlUrl, setDlUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
@@ -43,7 +44,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
   }, [q, client]);
 
   async function open(s: Site) {
-    setSite(s); setMatches([]); setQ(s.site_code); setErr(''); setBusy(true); setPdfUrl(null);
+    setSite(s); setMatches([]); setQ(s.site_code); setErr(''); setBusy(true); setPdfUrl(null); setDlUrl(null);
     try {
       const from = START + '-01';
       const [acc, hq, master, cp, lines, cyc, rd] = await Promise.all([
@@ -68,7 +69,11 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
       const cs = (cyc.data as Cycle[]) ?? []; setCycles(cs);
       setReadings((rd.data as Reading[]) ?? []);
       const latest = cs.find(c => c.bill_pdf_path);
-      if (latest?.bill_pdf_path) { const { data } = await client.storage.from('meter-bills').createSignedUrl(latest.bill_pdf_path, 1800); setPdfUrl(data?.signedUrl ?? null); }
+      if (latest?.bill_pdf_path) {
+        const name = `Bill_${s.site_code}_${latest.billing_month.slice(0, 7)}.pdf`;
+        const [v, d] = await Promise.all([client.storage.from('meter-bills').createSignedUrl(latest.bill_pdf_path, 1800), client.storage.from('meter-bills').createSignedUrl(latest.bill_pdf_path, 1800, { download: name })]);
+        setPdfUrl(v.data?.signedUrl ?? null); setDlUrl(d.data?.signedUrl ?? null);
+      }
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   }
 
@@ -79,7 +84,6 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
   const above = ytd.filter(r => { const c = r.criteria ?? limit; return c != null && c > 0 && (r.hq ?? 0) > c * 1.1; }).length;
   const peak = Math.max(1, ...rows.map(r => Math.max(r.hq ?? 0, r.billKwh ?? 0, r.criteria ?? limit ?? 0)));
   const latestBill = cycles.find(c => c.bill_pdf_path) ?? cycles[0];
-  const ocrDiff = (r: MonthRow) => r.hq != null && r.billKwh != null && Math.abs(r.hq - r.billKwh) > Math.max(5, r.hq * 0.02);
 
   return <section className="mg-site-query">
     <div className="mg-sq-search">
@@ -105,13 +109,13 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
       {busy ? <p className="mg-sq-hint">Loading site…</p> : <div className="mg-sq-grid">
         <div className="mg-sq-card">
           <h4>Monthly billing history</h4>
-          <p className="mg-sq-note">HQ billed kWh from the billing history file. "Bill" columns are read automatically from the history table printed on the latest DISCO bill. If the two differ, the cell is marked; check the bill.</p>
-          <div className="mg-sq-table"><table><thead><tr><th>Month</th><th>HQ billed kWh</th><th>Bill amount (Rs)</th><th>Criteria kWh</th><th>vs criteria</th><th>Bill kWh</th><th>MDI</th><th>Bill (Rs)</th><th>Payment (Rs)</th><th className="mg-sq-barcol"></th></tr></thead>
-            <tbody>{rows.map(r => { const c = r.criteria ?? limit; const pct = c && r.hq != null ? (r.hq / c - 1) * 100 : null; return <tr key={r.month} className={r.month < START ? 'old' : ''}>
-              <td>{monthLabel(r.month)}</td><td><b>{fmt(r.hq)}</b></td><td>{fmt(r.amount)}</td><td>{fmt(c)}</td>
+          <p className="mg-sq-note">Billed units and amount per month: from the billing records, else read from the bill history table printed on the latest DISCO bill PDF.</p>
+          <div className="mg-sq-table"><table><thead><tr><th>Month</th><th>Bill kWh</th><th>Bill amount (Rs)</th><th>Criteria kWh</th><th>vs criteria</th><th>MDI</th><th className="mg-sq-barcol"></th></tr></thead>
+            <tbody>{rows.map(r => { const c = r.criteria ?? limit; const kwh = r.hq ?? r.billKwh, amt = r.billRs ?? r.amount; const pct = c && kwh != null ? (kwh / c - 1) * 100 : null; return <tr key={r.month} className={r.month < START ? 'old' : ''}>
+              <td>{monthLabel(r.month)}</td><td><b>{fmt(kwh)}</b></td><td>{fmt(amt)}</td><td>{fmt(c)}</td>
               <td className={pct != null && pct > 10 ? 'bad' : pct != null ? 'ok' : ''}>{pct == null ? '—' : (pct > 0 ? '+' : '') + pct.toFixed(0) + '%'}</td>
-              <td className={ocrDiff(r) ? 'warn' : ''} title={ocrDiff(r) ? 'Differs from HQ billed units: check the bill' : ''}>{fmt(r.billKwh)}</td><td>{fmt(r.mdi, 1)}</td><td>{fmt(r.billRs)}</td><td>{fmt(r.payment)}</td>
-              <td className="mg-sq-barcol"><div className="mg-sq-bar"><i style={{ width: `${((r.hq ?? r.billKwh ?? 0) / peak) * 100}%` }} className={pct != null && pct > 10 ? 'bad' : ''} />{c ? <s style={{ left: `${(c / peak) * 100}%` }} /> : null}</div></td>
+              <td>{fmt(r.mdi, 1)}</td>
+              <td className="mg-sq-barcol"><div className="mg-sq-bar"><i style={{ width: `${((kwh ?? 0) / peak) * 100}%` }} className={pct != null && pct > 10 ? 'bad' : ''} />{c ? <s style={{ left: `${(c / peak) * 100}%` }} /> : null}</div></td>
             </tr>; })}</tbody></table></div>
           {readings.length > 0 && <><h4 style={{ marginTop: 18 }}>Recent field readings</h4>
             <div className="mg-sq-table"><table><thead><tr><th>Date</th><th>Total</th><th>Peak</th><th>Off-peak</th><th>By</th></tr></thead>
@@ -120,7 +124,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
         <div className="mg-sq-card mg-sq-pdf">
           <h4><FileText size={16} /> Latest DISCO bill {latestBill ? '· ' + monthLabel(latestBill.billing_month.slice(0, 7)) : ''}</h4>
           {latestBill && <p className="mg-sq-note">Read {dateLabel(latestBill.reading_date)} · Issued {dateLabel(latestBill.issuance_date)} · Off-peak {fmt(latestBill.baseline_offpeak, 2)} · Peak {fmt(latestBill.baseline_peak, 2)} · MF {fmt(latestBill.multiplier, 2)} · Units {fmt(latestBill.last_billed_kwh)}</p>}
-          {pdfUrl ? <><a className="photo-btn" href={pdfUrl} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open full screen</a><iframe title="Latest bill" src={pdfUrl} /></>
+          {pdfUrl ? <><div className="mg-sq-pdfbtns"><a className="photo-btn" href={pdfUrl} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open full screen</a>{dlUrl && <a className="photo-btn" href={dlUrl}><Download size={14} /> Download PDF</a>}</div><iframe title="Latest bill" src={pdfUrl} /></>
             : <p className="mg-sq-hint">No bill PDF uploaded for this site yet. Upload it in DISCO Bills & Visit Plan.</p>}
         </div>
       </div>}
