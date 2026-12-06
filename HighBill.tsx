@@ -6,7 +6,9 @@ import { readTable } from './CorporateImport';
 // One monthly loop: Overview -> High Bill Review (sub-region findings, Excel) -> Field Cases -> closed on next bill.
 
 export const CATEGORIES = ['As per Actual', 'High Billing'] as const;
-export const SUBS = ['A1 CP theft by owner', 'A2 Network expansion', 'A3 Not identified yet', 'B1 Meter faulty', 'B2 Excessive units charged', 'B3 Other'] as const;
+export const SUBS = ['CP theft by owner', 'Network expansion', 'Not identified yet', 'Meter faulty', 'Excessive units charged', 'Other'] as const;
+/** Which major category each reason belongs to. */
+export const isActual = (sub: string) => (['CP theft by owner', 'Network expansion', 'Not identified yet'] as string[]).includes(sub);
 export const FAULTS = ['Meter burnt', 'Direct connection', 'Meter display faulty'] as const;
 export const STATUSES = ['Pending finding', 'Finding given', 'Field verification', 'Action taken', 'Closed'] as const;
 const FLAG = 1.10; // billed above criteria + 10%
@@ -149,7 +151,7 @@ export function BillingOverview({ hb, region, onOpen }: { hb: HB; region: string
       {card('As per Actual', nf(byCat('As per Actual')), 'billed = meter reading', 'info')}
       {card('High Billing', nf(byCat('High Billing')), 'bill ≠ real consumption', 'info')}
     </div>
-    <div className="hb-split">{SUBS.map(s => { const n = f.filter(x => x?.sub_category === s).length; return <div key={s} className={s[0] === 'A' ? 'a' : 'b'}><b>{n}</b>{s}</div>; })}</div>
+    <div className="hb-split">{SUBS.map(s => { const n = f.filter(x => x?.sub_category === s).length; return <div key={s} className={isActual(s) ? 'a' : 'b'}><small>{isActual(s) ? 'As per Actual' : 'High Billing'}</small><b>{n}</b>{s}</div>; })}</div>
     <div className="hb-actions"><button type="button" className="primary" onClick={() => onOpen('hb-review')}><FileSpreadsheet size={16} /> Open High Bill Review</button><button type="button" className="photo-btn" onClick={() => onOpen('hb-cases')}>Open Field Cases</button></div>
 
     <h3 className="hb-h">3 · {monthLabel(month)} vs {monthLabel(pm)} by grid</h3>
@@ -170,7 +172,7 @@ export function BillingOverview({ hb, region, onOpen }: { hb: HB; region: string
 // ---------------------------------------------------------------- Excel format
 
 const HEAD_PRE = ['Site ID', 'Sub-Region', 'Grid', 'Team Lead', 'Billing Month', 'Billed kWh', 'Last Month kWh', 'Change %', 'Criteria kWh', 'Criteria Basis', 'Excess kWh'];
-const HEAD_FILL = ['Category', 'Sub-Category', 'Meter Fault Type', 'Finding Remarks', 'Field Total Reading', 'Field Reading Date', 'DISCO Billed Reading', 'Evidence Ref', 'Action Required', 'Action Owner', 'Target Date', 'Status', 'Closing Remarks'];
+const HEAD_FILL = ['Category', 'Reason', 'Meter Fault Type', 'Finding Remarks', 'Field Total Reading', 'Field Reading Date', 'DISCO Billed Reading', 'Evidence Ref', 'Action Required', 'Action Owner', 'Target Date', 'Status', 'Closing Remarks'];
 
 async function exportExcel(region: string, month: string, rows: SiteMonth[], fmap: Map<string, Finding>, name: string) {
   const ExcelJS = (await import('exceljs')).default;
@@ -179,7 +181,7 @@ async function exportExcel(region: string, month: string, rows: SiteMonth[], fma
   const lists = wb.addWorksheet('Lists', { state: 'veryHidden' });
   [CATEGORIES, SUBS, FAULTS, STATUSES].forEach((l, c) => l.forEach((v, r) => { lists.getCell(r + 1, c + 1).value = v; }));
   ws.columns = [...HEAD_PRE, ...HEAD_FILL].map(h => ({ header: h, key: h, width: Math.max(12, h.length + 4) }));
-  ws.getColumn('Finding Remarks').width = 42; ws.getColumn('Action Required').width = 30; ws.getColumn('Sub-Category').width = 28; ws.getColumn('Closing Remarks').width = 30;
+  ws.getColumn('Finding Remarks').width = 42; ws.getColumn('Action Required').width = 30; ws.getColumn('Reason').width = 26; ws.getColumn('Closing Remarks').width = 30;
   ws.getRow(1).height = 30;
   ws.getRow(1).eachCell((c, i) => {
     c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
@@ -190,14 +192,14 @@ async function exportExcel(region: string, month: string, rows: SiteMonth[], fma
     ws.addRow({
       'Site ID': Number(r.id) || r.id, 'Sub-Region': region, Grid: r.grid, 'Team Lead': r.tl, 'Billing Month': month, 'Billed kWh': r.kwh, 'Last Month kWh': r.last ?? '',
       'Change %': r.change == null ? '' : Number(r.change.toFixed(1)), 'Criteria kWh': r.criteria == null ? '' : Math.round(r.criteria), 'Criteria Basis': r.basis, 'Excess kWh': Math.round(r.excess),
-      Category: f?.category ?? '', 'Sub-Category': f?.sub_category ?? '', 'Meter Fault Type': f?.meter_fault_type ?? '', 'Finding Remarks': f?.remarks ?? '',
+      Category: f?.category ?? '', Reason: f?.sub_category ?? '', 'Meter Fault Type': f?.meter_fault_type ?? '', 'Finding Remarks': f?.remarks ?? '',
       'Field Total Reading': f?.field_total_reading ?? '', 'Field Reading Date': f?.field_reading_date ?? '', 'DISCO Billed Reading': f?.disco_billed_reading ?? '', 'Evidence Ref': f?.evidence_ref ?? '',
       'Action Required': f?.action_required ?? '', 'Action Owner': f?.action_owner ?? '', 'Target Date': f?.target_date ?? '', Status: f?.status ?? 'Pending finding', 'Closing Remarks': f?.closing_remarks ?? '',
     });
   }
   const n = rows.length + 1, col = (h: string) => ws.getColumn(h).letter;
   const dv = (h: string, ref: string) => { for (let i = 2; i <= Math.max(n, 2); i++) ws.getCell(`${col(h)}${i}`).dataValidation = { type: 'list', allowBlank: true, formulae: [ref], showErrorMessage: true, errorTitle: 'Choose from the list', error: 'Pick a value from the dropdown.' }; };
-  dv('Category', `Lists!$A$1:$A$${CATEGORIES.length}`); dv('Sub-Category', `Lists!$B$1:$B$${SUBS.length}`); dv('Meter Fault Type', `Lists!$C$1:$C$${FAULTS.length}`); dv('Status', `Lists!$D$1:$D$${STATUSES.length}`);
+  dv('Category', `Lists!$A$1:$A$${CATEGORIES.length}`); dv('Reason', `Lists!$B$1:$B$${SUBS.length}`); dv('Meter Fault Type', `Lists!$C$1:$C$${FAULTS.length}`); dv('Status', `Lists!$D$1:$D$${STATUSES.length}`);
   for (let i = 2; i <= n; i++) {
     const row = ws.getRow(i);
     for (let c = 1; c <= HEAD_PRE.length; c++) row.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F4F3' } };
@@ -207,10 +209,10 @@ async function exportExcel(region: string, month: string, rows: SiteMonth[], fma
   const help = wb.addWorksheet('How to fill');
   help.getColumn(1).width = 30; help.getColumn(2).width = 90;
   [['Grey columns', 'Filled by Meter Guard. Do not change.'], ['Category', 'As per Actual = DISCO billed exactly what the meter shows. High Billing = bill does not match real consumption.'],
-   ['A1 CP theft by owner', 'Meter is correct; owner is taking power from the CP connection.'], ['A2 Network expansion', 'No theft; load increased (new technology, rectifiers, AC). Criteria revision needed.'],
-   ['A3 Not identified yet', 'As per actual but cause not found; field visit needed.'], ['B1 Meter faulty', 'Choose Meter Fault Type: Meter burnt, Direct connection or Meter display faulty.'],
-   ['B2 Excessive units charged', 'Meter reading on site differs from the reading the DISCO billed. Fill Field Total Reading, its date, and DISCO Billed Reading.'],
-   ['B3 Other', 'Anything else. Finding Remarks required.'], ['Status', 'Pending finding → Finding given → Field verification → Action taken → Closed (bill came down).'],
+   ['As per Actual → CP theft by owner', 'Meter is correct; owner is taking power from the CP connection.'], ['As per Actual → Network expansion', 'No theft; load increased (new technology, rectifiers, AC). Criteria revision needed.'],
+   ['As per Actual → Not identified yet', 'Billed as per meter but cause not found; field visit needed.'], ['High Billing → Meter faulty', 'Choose Meter Fault Type: Meter burnt, Direct connection or Meter display faulty.'],
+   ['High Billing → Excessive units charged', 'Meter reading on site differs from the reading the DISCO billed. Fill Field Total Reading, its date, and DISCO Billed Reading.'],
+   ['High Billing → Other', 'Anything else. Finding Remarks required.'], ['Status', 'Pending finding → Finding given → Field verification → Action taken → Closed (bill came down).'],
    ['Dates', 'Use dd-mmm-yyyy or yyyy-mm-dd.'], ['Import', 'Upload this same file in Meter Guard → High Bill Review → Import findings.']].forEach((r, i) => { help.getCell(i + 1, 1).value = r[0]; help.getCell(i + 1, 1).font = { bold: true }; help.getCell(i + 1, 2).value = r[1]; help.getCell(i + 1, 2).alignment = { wrapText: true }; });
   const buf = await wb.xlsx.writeBuffer();
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = name; a.click(); URL.revokeObjectURL(a.href);
@@ -252,26 +254,25 @@ export function HighBillReview({ client, hb, region }: { client: SupabaseClient;
         const s = known.get(id);
         if (!/^\d{4}-\d{2}$/.test(m)) { errors.push(`Row ${line} (${id}): Billing Month must look like 2026-10.`); return; }
         if (!s && m === month) { errors.push(`Row ${line}: site ${id} has no ${monthLabel(month)} bill in ${region}.`); return; }
-        let sub = pick(SUBS, get(r, 'Sub-Category'));
-        if (sub === undefined) { const code = get(r, 'Sub-Category').toUpperCase().match(/^[AB][1-3]/)?.[0]; sub = code ? SUBS.find(x => x.startsWith(code)) : undefined; }
+        const sub = pick(SUBS, get(r, 'Reason'));
         let cat = pick(CATEGORIES, get(r, 'Category'));
         const fault = pick(FAULTS, get(r, 'Meter Fault Type')), status = pick(STATUSES, get(r, 'Status'));
         const fr = numOrNull(get(r, 'Field Total Reading')), dr = numOrNull(get(r, 'DISCO Billed Reading'));
         const frd = excelDate(get(r, 'Field Reading Date')), td = excelDate(get(r, 'Target Date'));
         const remarks = get(r, 'Finding Remarks');
         const bad = (msg: string) => errors.push(`Row ${line} (${id}): ${msg}`);
-        if (sub === undefined) return bad('Sub-Category is not in the list.');
+        if (sub === undefined) return bad('Reason is not in the list.');
         if (cat === undefined) return bad('Category must be As per Actual or High Billing.');
-        if (sub && !cat) cat = sub[0] === 'A' ? 'As per Actual' : 'High Billing';
-        if (sub && cat && (sub[0] === 'A') !== (cat === 'As per Actual')) return bad(`${sub} belongs to ${sub[0] === 'A' ? 'As per Actual' : 'High Billing'}.`);
-        if (cat && !sub) return bad('Choose a Sub-Category.');
+        if (sub && !cat) cat = isActual(sub) ? 'As per Actual' : 'High Billing';
+        if (sub && cat && isActual(sub) !== (cat === 'As per Actual')) return bad(`${sub} belongs to ${isActual(sub) ? 'As per Actual' : 'High Billing'}.`);
+        if (cat && !sub) return bad('Choose a Reason.');
         if (sub && !remarks) return bad('Finding Remarks are required.');
-        if (sub === 'B1 Meter faulty' && !fault) return bad('Choose a Meter Fault Type for B1.');
+        if (sub === 'Meter faulty' && !fault) return bad('Choose a Meter Fault Type for Meter faulty.');
         if (fault === undefined) return bad('Meter Fault Type is not in the list.');
         if (status === undefined) return bad('Status is not in the list.');
         if (fr === undefined || dr === undefined) return bad('Readings must be numbers.');
         if (frd === undefined || td === undefined) return bad('Dates are not valid.');
-        if (sub === 'B2 Excessive units charged' && (fr == null || dr == null)) return bad('B2 needs Field Total Reading and DISCO Billed Reading.');
+        if (sub === 'Excessive units charged' && (fr == null || dr == null)) return bad('Excessive units charged needs Field Total Reading and DISCO Billed Reading.');
         const old = fmap.get(id + '|' + m);
         recs.push({
           site_id: id, billing_month: m + '-01', sub_region: region, grid: s?.grid ?? old?.grid ?? null, team_leader: s?.tl ?? old?.team_leader ?? null,
@@ -298,7 +299,7 @@ export function HighBillReview({ client, hb, region }: { client: SupabaseClient;
       <button type="button" className="primary" onClick={() => exportExcel(region, month, flagged, fmap, `High_Bill_Review_${short}_${month}.xlsx`)}><Download size={16} /> Export high bills ({flagged.length})</button>
       <label className={'photo-btn' + (busy ? ' busy' : '')}><UploadCloud size={16} /> {busy ? 'Importing…' : 'Import findings (.xlsx)'}<input type="file" accept=".xlsx,.csv" hidden disabled={busy || hb.tableMissing} onChange={e => { const f = e.target.files?.[0]; if (f) void importFile(f); e.target.value = ''; }} /></label>
     </div>
-    <p className="hb-note">Sub-region steps: <b>1.</b> Export the high bills. <b>2.</b> For each site choose Category and Sub-Category from the dropdowns and write the finding. <b>3.</b> Import the same file. The file can be imported again any time to update findings or status.</p>
+    <p className="hb-note">Sub-region steps: <b>1.</b> Export the high bills. <b>2.</b> For each site choose Category and Reason from the dropdowns and write the finding. <b>3.</b> Import the same file. The file can be imported again any time to update findings or status.</p>
     {note && <div className={'hb-msg ' + note.kind}>{note.text}{note.errors && <ul>{note.errors.map(e => <li key={e}>{e}</li>)}</ul>}</div>}
     <div className="hb-chips">{(['all', 'pending', 'given'] as const).map(k => <button key={k} type="button" className={show === k ? 'on' : ''} onClick={() => setShow(k)}>{k === 'all' ? `All high bills (${flagged.length})` : k === 'pending' ? `Pending finding (${flagged.filter(r => !fmap.get(r.id + '|' + month)?.category).length})` : `Finding given (${flagged.filter(r => fmap.get(r.id + '|' + month)?.category).length})`}</button>)}</div>
     <div className="hb-table"><table><thead><tr><th>Site</th><th>Grid</th><th>Team Lead</th><th>Billed kWh</th><th>Last month</th><th>Criteria</th><th>Excess kWh</th><th>Category</th><th>Finding</th><th>Status</th></tr></thead>
@@ -321,16 +322,16 @@ export function FieldCases({ hb, region }: { hb: HB; region: string }) {
   const nextBill = (f: Finding) => { const [y, m] = f.billing_month.split('-').map(Number); const nm = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7); return hb.bills.get(f.site_id)?.m[nm] ?? null; };
   const asRows = (fs: Finding[]): SiteMonth[] => fs.map(f => ({ id: f.site_id, grid: f.grid ?? '', tl: f.team_leader ?? '', kwh: f.billed_kwh ?? 0, last: f.last_month_kwh, change: null, criteria: f.criteria_kwh, basis: f.criteria_basis ?? '', excess: f.excess_kwh ?? 0, flagged: true }));
   return <div className="hb">
-    <div className="hb-subtabs">{SUBS.map(s => { const n = all.filter(f => f.sub_category === s && f.status !== 'Closed').length; return <button key={s} type="button" className={(sub === s ? 'on ' : '') + (s[0] === 'A' ? 'a' : 'b')} onClick={() => setSub(s)}>{s}<b>{n}</b></button>; })}</div>
+    <div className="hb-subtabs">{SUBS.map(s => { const n = all.filter(f => f.sub_category === s && f.status !== 'Closed').length; return <button key={s} type="button" className={(sub === s ? 'on ' : '') + (isActual(s) ? 'a' : 'b')} onClick={() => setSub(s)}>{s}<b>{n}</b></button>; })}</div>
     <div className="hb-bar">
       <div className="hb-chips">{(['open', 'closed'] as const).map(k => <button key={k} type="button" className={open === k ? 'on' : ''} onClick={() => setOpen(k)}>{k === 'open' ? 'Open cases' : 'Closed'}</button>)}</div>
-      <button type="button" className="primary" disabled={!list.length} onClick={() => { const m = list[0]?.billing_month.slice(0, 7) ?? ''; void exportExcel(region, m, asRows(list.filter(f => f.billing_month.slice(0, 7) === m)), fmap, `Field_Cases_${sub.slice(0, 2)}_${region.replace('Central-', 'C')}_${m}.xlsx`); }}><Download size={16} /> Export to update status</button>
+      <button type="button" className="primary" disabled={!list.length} onClick={() => { const m = list[0]?.billing_month.slice(0, 7) ?? ''; void exportExcel(region, m, asRows(list.filter(f => f.billing_month.slice(0, 7) === m)), fmap, `Field_Cases_${sub.replace(/\s+/g, '_')}_${region.replace('Central-', 'C')}_${m}.xlsx`); }}><Download size={16} /> Export to update status</button>
     </div>
     <p className="hb-note">Field staff work these sites. Update Action, Owner, Target Date and Status in the exported file and import it in High Bill Review. A case is closed when the next bill is back within criteria.</p>
-    <div className="hb-table"><table><thead><tr><th>Site</th><th>Grid</th><th>Team Lead</th><th>Bill month</th><th>Billed</th><th>Excess</th>{sub === 'B1 Meter faulty' && <th>Fault</th>}{sub === 'B2 Excessive units charged' && <><th>Field reading</th><th>DISCO reading</th></>}<th>Finding</th><th>Action</th><th>Owner</th><th>Target</th><th>Next bill</th><th>Status</th></tr></thead>
+    <div className="hb-table"><table><thead><tr><th>Site</th><th>Grid</th><th>Team Lead</th><th>Bill month</th><th>Billed</th><th>Excess</th>{sub === 'Meter faulty' && <th>Fault</th>}{sub === 'Excessive units charged' && <><th>Field reading</th><th>DISCO reading</th></>}<th>Finding</th><th>Action</th><th>Owner</th><th>Target</th><th>Next bill</th><th>Status</th></tr></thead>
       <tbody>{list.map(f => { const nb = nextBill(f), late = f.target_date && f.target_date < today && f.status !== 'Closed', down = nb != null && f.criteria_kwh != null && nb <= f.criteria_kwh * FLAG; return <tr key={findingKey(f)}>
         <td><b>{f.site_id}</b></td><td>{f.grid}</td><td>{f.team_leader}</td><td>{monthLabel(f.billing_month)}</td><td>{nf(f.billed_kwh)}</td><td className="bad">{nf(f.excess_kwh)}</td>
-        {sub === 'B1 Meter faulty' && <td>{f.meter_fault_type}</td>}{sub === 'B2 Excessive units charged' && <><td>{nf(f.field_total_reading, 2)}</td><td>{nf(f.disco_billed_reading, 2)}</td></>}
+        {sub === 'Meter faulty' && <td>{f.meter_fault_type}</td>}{sub === 'Excessive units charged' && <><td>{nf(f.field_total_reading, 2)}</td><td>{nf(f.disco_billed_reading, 2)}</td></>}
         <td className="wrap">{f.remarks}</td><td className="wrap">{f.action_required}</td><td>{f.action_owner}</td><td className={late ? 'bad' : ''}>{f.target_date ?? '—'}{late ? ' · overdue' : ''}</td>
         <td className={nb == null ? '' : down ? 'ok' : 'bad'}>{nb == null ? 'awaited' : nf(nb) + (down ? ' ✓' : '')}</td><td><span className={'hb-tag ' + (f.status === 'Closed' ? 'ok' : 'info')}>{f.status}</span></td></tr>; })}
         {!list.length && <tr><td colSpan={14} className="hb-empty">No {open} cases in {sub}.</td></tr>}</tbody></table></div>

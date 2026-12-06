@@ -11,7 +11,7 @@ create table if not exists public.mg_high_bill_findings (
   criteria_basis text,
   excess_kwh numeric,
   category text check (category in ('As per Actual','High Billing')),
-  sub_category text check (sub_category in ('A1 CP theft by owner','A2 Network expansion','A3 Not identified yet','B1 Meter faulty','B2 Excessive units charged','B3 Other')),
+  sub_category text check (sub_category in ('CP theft by owner','Network expansion','Not identified yet','Meter faulty','Excessive units charged','Other')),
   meter_fault_type text,
   remarks text,
   field_total_reading numeric,
