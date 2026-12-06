@@ -270,6 +270,15 @@ export function parseBillHistory(items: Item[]): HistoryLine[] {
     const heads = line.filter(i => /^MONTH$/i.test(i.str.trim())).sort((a, b) => a.x0 - b.x0);
     const col = (re: RegExp) => line.filter(i => re.test(i.str.trim())).map(center);
     const cols = { mdi: col(/^MDI$/i), kwh: kwh.map(center), bill: col(/^BILL$/i), payment: col(/^PAYMENT$/i) };
+    // OCR can miss a heading in one half: copy its position from the other half, shifted by the MONTH heading offset.
+    if (heads.length === 2) {
+      const [l, r] = heads, d = r.x0 - l.x0;
+      for (const k of Object.keys(cols) as (keyof typeof cols)[]) {
+        const inL = cols[k].filter(x => x < r.x0), inR = cols[k].filter(x => x >= r.x0);
+        if (!inL.length && inR.length) cols[k].push(...inR.map(x => x - d));
+        if (!inR.length && inL.length) cols[k].push(...inL.map(x => x + d));
+      }
+    }
     const out = new Map<string, HistoryLine>();
     for (const t of items) {
       const month = histMonth(t.str);

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { Download, ExternalLink, FileText, Search } from 'lucide-react';
+import { readBillPdf } from './billPdf';
 
 type Site = { id: string; site_code: string; site_name: string | null; grid: string | null; sub_region: string | null; cluster_owner: string | null; monthly_limit: number | null; disco: string | null; revenue_category: string | null; priority: string | null };
 type Account = { disco: string | null; consumer_id: string | null; reference_no: string | null; source: string | null };
@@ -24,11 +25,13 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
   const [site, setSite] = useState<Site | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [rows, setRows] = useState<MonthRow[]>([]);
+  const rowsRef = useRef<MonthRow[]>([]); rowsRef.current = rows;
   const [cycles, setCycles] = useState<Cycle[]>([]);
   const [readings, setReadings] = useState<Reading[]>([]);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [dlUrl, setDlUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [histNote, setHistNote] = useState('');
   const [err, setErr] = useState('');
 
   // Site search (RLS limits it to the signed-in user's regions).
@@ -43,8 +46,23 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
     return () => { alive = false; clearTimeout(t); };
   }, [q, client]);
 
+  async function fillHistory(s: Site, url: string, billMonth: string) {
+    try {
+      setHistNote('Reading the monthly history printed on the bill…');
+      const blob = await (await fetch(url)).blob();
+      const bill = await readBillPdf(new File([blob], 'bill.pdf', { type: 'application/pdf' }));
+      const hist = bill.history ?? [];
+      if (!hist.length) { setHistNote(''); return; }
+      await client.from('meter_bill_history_lines').upsert(hist.map(h => ({ site_id: s.id, month: h.month + '-01', kwh: h.kwh, mdi: h.mdi, bill_amount: h.bill, payment: h.payment, from_bill_month: billMonth, updated_at: new Date().toISOString() })), { onConflict: 'site_id,month' });
+      setRows(rs => rs.map(r => { const h = hist.find(x => x.month === r.month); return h ? { ...r, billKwh: h.kwh, mdi: h.mdi, billRs: h.bill, payment: h.payment } : r; }));
+      const have = new Set(rowsRef.current.map(r => r.month)), extra = hist.filter(h => !have.has(h.month));
+      if (extra.length) setRows(rs => [...rs, ...extra.map(h => ({ month: h.month, hq: null, criteria: null, amount: null, billKwh: h.kwh, mdi: h.mdi, billRs: h.bill, payment: h.payment, status: null }))].sort((a, b) => b.month.localeCompare(a.month)));
+      setHistNote(`${hist.length} months read from the bill and saved.`);
+    } catch { setHistNote(''); }
+  }
+
   async function open(s: Site) {
-    setSite(s); setMatches([]); setQ(s.site_code); setErr(''); setBusy(true); setPdfUrl(null); setDlUrl(null);
+    setSite(s); setMatches([]); setQ(s.site_code); setErr(''); setBusy(true); setPdfUrl(null); setDlUrl(null); setHistNote('');
     try {
       const from = START + '-01';
       const [acc, hq, master, cp, lines, cyc, rd] = await Promise.all([
@@ -73,6 +91,8 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
         const name = `Bill_${s.site_code}_${latest.billing_month.slice(0, 7)}.pdf`;
         const [v, d] = await Promise.all([client.storage.from('meter-bills').createSignedUrl(latest.bill_pdf_path, 1800), client.storage.from('meter-bills').createSignedUrl(latest.bill_pdf_path, 1800, { download: name })]);
         setPdfUrl(v.data?.signedUrl ?? null); setDlUrl(d.data?.signedUrl ?? null);
+        // Bills uploaded before the history reader existed: read the 12-month history from the PDF once and save it.
+        if (!(lines.data ?? []).length && v.data?.signedUrl) void fillHistory(s, v.data.signedUrl, latest.billing_month);
       }
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   }
@@ -109,9 +129,9 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
       {busy ? <p className="mg-sq-hint">Loading site…</p> : <div className="mg-sq-grid">
         <div className="mg-sq-card">
           <h4>Monthly billing history</h4>
-          <p className="mg-sq-note">Billed units and amount per month: from the billing records, else read from the bill history table printed on the latest DISCO bill PDF.</p>
+          <p className="mg-sq-note">Billed units and amount per month: from the billing records, else read from the bill history table printed on the latest DISCO bill PDF.{histNote && <b> {histNote}</b>}</p>
           <div className="mg-sq-table"><table><thead><tr><th>Month</th><th>Bill kWh</th><th>Bill amount (Rs)</th><th>Criteria kWh</th><th>vs criteria</th><th>MDI</th><th className="mg-sq-barcol"></th></tr></thead>
-            <tbody>{rows.map(r => { const c = r.criteria ?? limit; const kwh = r.hq ?? r.billKwh, amt = r.billRs ?? r.amount; const pct = c && kwh != null ? (kwh / c - 1) * 100 : null; return <tr key={r.month} className={r.month < START ? 'old' : ''}>
+            <tbody>{rows.map(r => { const c = r.criteria ?? limit; const kwh = r.hq ?? r.billKwh, amt = r.amount ?? r.payment ?? r.billRs; const pct = c && kwh != null ? (kwh / c - 1) * 100 : null; return <tr key={r.month} className={r.month < START ? 'old' : ''}>
               <td>{monthLabel(r.month)}</td><td><b>{fmt(kwh)}</b></td><td>{fmt(amt)}</td><td>{fmt(c)}</td>
               <td className={pct != null && pct > 10 ? 'bad' : pct != null ? 'ok' : ''}>{pct == null ? '—' : (pct > 0 ? '+' : '') + pct.toFixed(0) + '%'}</td>
               <td>{fmt(r.mdi, 1)}</td>
