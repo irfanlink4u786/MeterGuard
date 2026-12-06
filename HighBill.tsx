@@ -151,7 +151,7 @@ export function BillingOverview({ hb, region, onOpen }: { hb: HB; region: string
       {card('High Billing', nf(byCat('High Billing')), 'bill ≠ real consumption', 'info')}
     </div>
     <div className="hb-split">{SUBS.map(s => { const n = f.filter(x => x?.sub_category === s).length; return <div key={s} className={isActual(s) ? 'a' : 'b'}><small>{isActual(s) ? 'As per Actual' : 'High Billing'}</small><b>{n}</b>{s}</div>; })}</div>
-    <div className="hb-actions"><button type="button" className="primary" onClick={() => onOpen('hb-review')}><FileSpreadsheet size={16} /> Open High Bill Review</button><button type="button" className="photo-btn" onClick={() => onOpen('hb-cases')}>Open Field Cases</button></div>
+    <div className="hb-actions"><button type="button" className="primary" onClick={() => onOpen('hb-review')}><FileSpreadsheet size={16} /> Open Import &amp; Export RCA</button><button type="button" className="photo-btn" onClick={() => onOpen('hb-cases')}>Open Field Cases</button></div>
 
     <h3 className="hb-h">3 · {monthLabel(month)} vs {monthLabel(pm)} by grid</h3>
     <div className="hb-table"><table><thead><tr><th>Grid</th><th>Team Lead</th><th>Billed sites</th><th>kWh</th><th>Change vs last month</th><th>High bills</th><th>Pending findings</th><th>kWh above criteria</th></tr></thead>
@@ -209,7 +209,7 @@ async function exportExcel(region: string, month: string, rows: SiteMonth[], fma
    ['As per Actual → CP theft by owner', 'Meter is correct; owner is taking power from the CP connection.'], ['As per Actual → Network expansion', 'No theft; load increased (new technology, rectifiers, AC). Criteria revision needed.'],
    ['As per Actual → Not identified yet', 'Billed as per meter but cause not found; field visit needed.'], ['High Billing → Meter faulty', 'Choose Meter Fault Type: Meter burnt, Direct connection or Meter display faulty.'],
    ['High Billing → Excessive units charged', 'Meter reading on site differs from the reading the DISCO billed.'],
-   ['High Billing → Other', 'Anything else. Finding Remarks required.'], ['Import', 'Upload this same file in Meter Guard → High Bill Review → Import findings.']].forEach((r, i) => { help.getCell(i + 1, 1).value = r[0]; help.getCell(i + 1, 1).font = { bold: true }; help.getCell(i + 1, 2).value = r[1]; help.getCell(i + 1, 2).alignment = { wrapText: true }; });
+   ['High Billing → Other', 'Anything else. Finding Remarks required.'], ['Import', 'Upload this same file in Meter Guard → Import & Export RCA → Import findings.']].forEach((r, i) => { help.getCell(i + 1, 1).value = r[0]; help.getCell(i + 1, 1).font = { bold: true }; help.getCell(i + 1, 2).value = r[1]; help.getCell(i + 1, 2).alignment = { wrapText: true }; });
   const buf = await wb.xlsx.writeBuffer();
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = name; a.click(); URL.revokeObjectURL(a.href);
 }
@@ -280,7 +280,7 @@ export function HighBillReview({ client, hb, region }: { client: SupabaseClient;
     {hb.tableMissing && <p className="hb-note bad">The findings table is not set up in the database yet, so findings can be exported but not imported.</p>}
     <div className="hb-bar">
       <label>Billing month <select value={month} onChange={e => setMonth(e.target.value)}>{[...hb.months].reverse().map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}</select></label>
-      <button type="button" className="primary" onClick={() => exportExcel(region, month, flagged, fmap, `High_Bill_Review_${short}_${month}.xlsx`)}><Download size={16} /> Export high bills ({flagged.length})</button>
+      <button type="button" className="primary" onClick={() => exportExcel(region, month, flagged, fmap, `RCA_${short}_${month}.xlsx`)}><Download size={16} /> Export high bills ({flagged.length})</button>
       <label className={'photo-btn' + (busy ? ' busy' : '')}><UploadCloud size={16} /> {busy ? 'Importing…' : 'Import findings (.xlsx)'}<input type="file" accept=".xlsx,.csv" hidden disabled={busy || hb.tableMissing} onChange={e => { const f = e.target.files?.[0]; if (f) void importFile(f); e.target.value = ''; }} /></label>
     </div>
     <p className="hb-note">Sub-region steps: <b>1.</b> Export the high bills. <b>2.</b> For each site choose Category and Reason from the dropdowns and write the finding. <b>3.</b> Import the same file. The file can be imported again any time to update findings or status.</p>
@@ -310,7 +310,7 @@ export function FieldCases({ hb, region }: { hb: HB; region: string }) {
       <div className="hb-chips">{(['open', 'closed'] as const).map(k => <button key={k} type="button" className={open === k ? 'on' : ''} onClick={() => setOpen(k)}>{k === 'open' ? 'Open cases' : 'Closed'}</button>)}</div>
       <button type="button" className="primary" disabled={!list.length} onClick={() => { const m = list[0]?.billing_month.slice(0, 7) ?? ''; void exportExcel(region, m, asRows(list.filter(f => f.billing_month.slice(0, 7) === m)), fmap, `Field_Cases_${sub.replace(/\s+/g, '_')}_${region.replace('Central-', 'C')}_${m}.xlsx`); }}><Download size={16} /> Export to Excel</button>
     </div>
-    <p className="hb-note">Field staff work these sites. To change a finding, edit the exported file and import it in High Bill Review. A case is resolved when the next bill is back within criteria +10%.</p>
+    <p className="hb-note">Field staff work these sites. To change a finding, edit the exported file and import it in Import & Export RCA. A case is resolved when the next bill is back within criteria +10%.</p>
     <div className="hb-table"><table><thead><tr><th>Site</th><th>Grid</th><th>Team Lead</th><th>Bill month</th><th>Billed</th><th>Excess</th>{sub === 'Meter faulty' && <th>Fault</th>}<th>Finding</th><th>Next bill</th><th>Status</th></tr></thead>
       <tbody>{list.map(f => { const nb = nextBill(f), down = nb != null && f.criteria_kwh != null && nb <= f.criteria_kwh * FLAG; return <tr key={findingKey(f)}>
         <td><b>{f.site_id}</b></td><td>{f.grid}</td><td>{f.team_leader}</td><td>{monthLabel(f.billing_month)}</td><td>{nf(f.billed_kwh)}</td><td className="bad">{nf(f.excess_kwh)}</td>
