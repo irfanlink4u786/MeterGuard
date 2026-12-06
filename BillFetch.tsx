@@ -156,7 +156,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     <div className="mg-section-title"><Globe size={20} /> Fetch Latest Bills from the DISCO website — {region}</div>
     <p>Press <b>Start</b>. The bill page of the next site opens with its reference number already filled in; you type only the CAPTCHA code and press Enter. The bill is then saved to MeterGuard by itself (reading, units and 12-month history), the tab closes and the next site opens. A bill is saved only when its readings check out against the units printed on it; anything else is kept here for you to check.</p>
     {!ext && <div className="mg-bill-note warn mg-fetch-install"><PlugZap size={18} /><div><b>Install the MeterGuard Bill Fetch add-on once (Chrome or Edge).</b>
-      <ol><li><a href={EXT_ZIP} download>Download the add-on</a> and unzip it to a folder you keep (e.g. Documents\MeterGuard Bill Fetch).</li>
+      <ol><li><a href={EXT_ZIP} download>Download the add-on</a> and unzip it (Extract All) to a folder you keep. The folder you pick in step 3 must contain <code>manifest.json</code>.</li>
         <li>Open <code>chrome://extensions</code> (Edge: <code>edge://extensions</code>) and turn on <b>Developer mode</b>.</li>
         <li>Click <b>Load unpacked</b> and choose the unzipped folder, then reload this page.</li></ol>
       <small>While a bill is saved, the browser shows "MeterGuard Bill Fetch started debugging this browser" for a second — that is how it prints the bill to PDF.</small></div></div>}
