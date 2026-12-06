@@ -179,3 +179,76 @@ select:focus,input:focus,textarea:focus{border-color:#a32ab5;box-shadow:0 0 0 3p
 .mg-bill label.mg-bill-bulk-btn:hover{filter:brightness(1.08)}
 .mg-bill label.mg-bill-bulk-btn.disabled{opacity:.65;cursor:wait}
 .mg-bill label.mg-bill-bulk-btn{margin:4px 18px 16px}
+/* Site-wise bill reconciliation (SiteRecon.tsx) — shared by all sub-regions */
+.recon{margin-top:28px;color:#10261b;display:flex;flex-direction:column;gap:18px}
+.recon-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:16px}
+.recon-eyebrow{font-size:13px;font-weight:800;letter-spacing:.1em;color:#7b108c}
+.recon-head h2{margin:4px 0;font-family:Manrope,'DM Sans',sans-serif;font-size:30px;color:#10261b}
+.recon-head p{margin:0;font-size:16px;color:#22332a}
+.recon-tools{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.recon-tools label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:800;color:#3d5246}
+.recon-tools select,.recon-tools input{height:44px;padding:0 12px;border-radius:10px;border:1px solid #cfd9d3;font:inherit;font-size:15px;color:#10261b;background:#fff;min-width:170px}
+.recon-export{height:44px;padding:0 18px;border-radius:10px;border:0;background:#0b7a3b;color:#fff;font-weight:800;font-size:15px;cursor:pointer}
+.recon-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px}
+.recon-kpis>div{border:1px solid;border-radius:16px;padding:14px 16px;display:flex;flex-direction:column;gap:3px}
+.recon-kpis span{font-size:13px;font-weight:800;letter-spacing:.04em}
+.recon-kpis b{font-family:Manrope,'DM Sans',sans-serif;font-size:30px;color:#10261b}
+.recon-kpis small{font-size:14px;color:#22332a}
+.recon-chips{display:flex;flex-wrap:wrap;gap:8px}
+.recon-chips button{display:inline-flex;align-items:center;gap:8px;padding:11px 16px;border-radius:999px;border:1px solid #cfd9d3;background:#fff;color:#10261b;font:inherit;font-size:15px;font-weight:700;cursor:pointer;min-height:44px}
+.recon-chips button.on{background:#10261b;border-color:#10261b;color:#fff}
+.recon-chips i{width:10px;height:10px;border-radius:50%}
+.recon-list{display:flex;flex-direction:column;gap:16px}
+.recon-card{background:#fff;border:2px solid;border-radius:20px;overflow:hidden;box-shadow:0 4px 14px rgba(40,20,60,.06)}
+.recon-card header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:14px 22px;background:#faf8fc;border-bottom:1px solid #ece6f1}
+.recon-site{font-family:Manrope,'DM Sans',sans-serif;font-size:28px;color:#10261b}
+.recon-meta{font-size:16px;font-weight:700;color:#2b3d33}
+.recon-status{margin-left:auto;padding:10px 16px;border-radius:12px;font-size:16px;font-weight:800}
+.recon-evidence{padding:11px 18px;border-radius:12px;border:0;background:#7b108c;color:#fff;font:inherit;font-weight:800;font-size:15px;cursor:pointer;min-height:44px}
+.recon-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) minmax(0,1.15fr);gap:12px;padding:16px 22px 20px}
+.recon-tile{border:2px dashed #b9c3bd;background:#fafbfa;border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+.recon-tile.done{border:2px solid #c9a6d2;background:#fff}
+.recon-tile-head{display:flex;justify-content:space-between;gap:8px;padding:8px 12px;font-size:13px;font-weight:800;letter-spacing:.05em;background:#e9edeb;color:#2b3d33}
+.recon-tile.done .recon-tile-head{background:#7b108c;color:#fff}
+.recon-tile-body{padding:12px;display:flex;flex-direction:column;gap:4px;font-size:14px;color:#2b3d33}
+.recon-tile-body>b{font-family:Manrope,'DM Sans',sans-serif;font-size:26px;line-height:1.15;word-break:break-word}
+.recon-tile-body>strong{font-size:17px}
+.recon-exp{border-style:solid}
+.recon-exp-num{display:flex;align-items:baseline;gap:6px}
+.recon-exp-num b{font-family:Manrope,'DM Sans',sans-serif;font-size:34px;line-height:1;color:#10261b}
+.recon-exp-num em{font-style:normal;font-size:16px;font-weight:800;color:#2b3d33}
+.recon-cmp{display:flex;justify-content:space-between;gap:8px;font-size:15px;border-top:1px solid rgba(0,0,0,.08);padding-top:5px}
+.recon-cmp b{color:#10261b}
+.recon-empty{padding:20px;text-align:center;font-size:16px;color:#22332a}
+.recon-more{align-self:center;padding:13px 22px;border-radius:12px;border:1px solid #c9b2d0;background:#faf5fb;color:#7b108c;font:inherit;font-size:15px;font-weight:800;cursor:pointer}
+.recon-overlay{position:fixed;inset:0;background:rgba(16,20,24,.45);z-index:80;display:flex;justify-content:flex-end}
+.recon-drawer{width:min(640px,100%);height:100%;overflow-y:auto;background:#fff;box-shadow:-12px 0 32px rgba(0,0,0,.2)}
+.recon-drawer-head{position:sticky;top:0;z-index:1;display:flex;justify-content:space-between;gap:12px;padding:20px 24px;background:linear-gradient(120deg,#5f0a6e,#8c169e);color:#fff}
+.recon-drawer-head span{font-size:12px;font-weight:800;letter-spacing:.1em;opacity:.9}
+.recon-drawer-head h3{margin:4px 0;font-family:Manrope,'DM Sans',sans-serif;font-size:28px}
+.recon-drawer-head small{font-size:14px}
+.recon-drawer-head button{width:44px;height:44px;border-radius:12px;border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.12);color:#fff;font-size:24px;cursor:pointer}
+.recon-drawer-body{padding:20px 24px 32px;display:flex;flex-direction:column;gap:16px;font-size:15px;color:#22332a}
+.recon-ev-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.recon-ev-kpis>div{border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:2px}
+.recon-ev-kpis span{font-size:12px;font-weight:800;color:#3d5246}
+.recon-ev-kpis b{font-family:Manrope,'DM Sans',sans-serif;font-size:20px;color:#10261b}
+.recon-ev-kpis small{font-size:13px}
+.recon-steps{list-style:none;margin:0;padding:0;counter-reset:s;display:flex;flex-direction:column;gap:18px}
+.recon-steps li{counter-increment:s;position:relative;padding-left:46px}
+.recon-steps li::before{content:counter(s);position:absolute;left:0;top:0;width:32px;height:32px;border-radius:50%;background:#7b108c;color:#fff;font-weight:800;display:grid;place-items:center}
+.recon-steps h4{margin:4px 0 6px;font-size:17px;color:#10261b}
+.recon-steps h4 em{font-style:normal;font-size:13px;font-weight:700;padding:3px 8px;border-radius:8px;background:#eceeed;margin-left:6px}
+.recon-steps h4 em.ok{background:#e3f4e9;color:#0f5c31}
+.recon-steps p{margin:0 0 8px;line-height:1.6}
+.recon-steps pre{margin:0 0 8px;white-space:pre-wrap;font:14px/1.7 ui-monospace,'DM Mono',monospace;background:#f6f4f8;border-radius:10px;padding:10px 12px;color:#10261b}
+.recon-steps pre.exp{background:#fff7ea;border:1px solid #f3d8bb}
+.recon-steps table{width:100%;border-collapse:collapse;font-size:15px;margin-bottom:10px}
+.recon-steps th{text-align:left;font-size:12px;color:#3d5246;padding:6px 0}
+.recon-steps td{border-top:1px solid #eee9f2;padding:8px 0;font-weight:600}
+.recon-verdict{border-radius:12px;padding:12px 14px;line-height:1.5;margin-bottom:10px}
+.recon-link{padding:10px 14px;border-radius:10px;border:1px solid #c9b2d0;background:#faf5fb;color:#7b108c;font:inherit;font-size:14px;font-weight:800;cursor:pointer;min-height:44px}
+.recon-photos img{width:100%;max-height:260px;object-fit:contain;border-radius:10px;background:#f2eff5}
+.recon-nophoto{padding:14px;border-radius:10px;background:#f2eff5;font-size:14px;color:#3d5246;text-align:center}
+@media (max-width:1100px){.recon-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}.recon-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.recon-exp{grid-column:1/-1}}
+@media (max-width:640px){.recon-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.recon-tiles{grid-template-columns:1fr;padding:14px}.recon-card header{padding:14px}.recon-status{margin-left:0;width:100%;text-align:center}.recon-evidence{width:100%}.recon-site{font-size:24px}.recon-tile-body>b{font-size:24px}.recon-tile:not(.recon-exp)::after{content:'↓';display:block;text-align:center;color:#9a87a3;font-size:16px;padding-bottom:4px}.recon-ev-kpis{grid-template-columns:1fr}.recon-tools select,.recon-tools input{min-width:0;width:100%}.recon-tools label{flex:1 1 140px}}

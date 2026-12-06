@@ -1,0 +1,251 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { SupabaseClient } from '@supabase/supabase-js';
+
+// Site-wise bill reconciliation, shared by every sub-region (C1–C6): one component, so a change here applies to all.
+// Cycle: last DISCO bill reading (R0) -> 1st field visit -> 2nd field visit -> next bill.
+// Expected next bill = units used since R0 x MF + latest rate x hours left to the next bill.
+
+export type ReconSite = { id: string; site_code: string; grid: string | null; sub_region: string | null; cluster_owner: string | null; monthly_limit: number | null };
+export type ReconReading = { id: string; site_id: string; reading_at: string; total_register: number | null; peak?: number | null; off_peak?: number | null; total_photo_path?: string | null; submitter_name?: string | null; submitter_mobile?: string | null };
+export type ReconCycle = { id: string; site_id: string; billing_month: string; reading_date: string | null; next_reading_date?: string | null; baseline_total: number | null; baseline_peak: number | null; baseline_offpeak: number | null; multiplier: number; last_billed_kwh: number | null; bill_pdf_path: string | null };
+type Master = { site_id: string; cluster_owner?: string | null; ms_gtl?: string | null };
+
+const TOL = 1.10, DISCO_MIN_KWH = 300, PKR_PER_KWH = 55, H = 3600000;
+type Tone = 'ok' | 'watch' | 'high' | 'disco' | 'wait';
+const TONE: Record<Tone, { bg: string; ink: string; edge: string; head: string }> = {
+  ok: { bg: '#e3f4e9', ink: '#0f5c31', edge: '#bfe3cc', head: '#1d8a4c' },
+  watch: { bg: '#fff0d6', ink: '#7a4300', edge: '#f3d29c', head: '#b36b00' },
+  high: { bg: '#fde3e8', ink: '#8f0f28', edge: '#f2b8c4', head: '#c8203f' },
+  disco: { bg: '#e3ebfc', ink: '#173f86', edge: '#bccdf2', head: '#2f66c9' },
+  wait: { bg: '#eceeed', ink: '#33403a', edge: '#d3d9d6', head: '#6b7770' },
+};
+const FILTERS: { key: string; label: string; tone: Tone; test: (r: Row) => boolean }[] = [
+  { key: 'all', label: 'All sites', tone: 'wait', test: () => true },
+  { key: 'high', label: 'Above HQ / RMS', tone: 'high', test: r => r.tone === 'high' },
+  { key: 'disco', label: 'Bill higher than meter', tone: 'disco', test: r => r.tone === 'disco' },
+  { key: 'watch', label: 'Watch', tone: 'watch', test: r => r.tone === 'watch' },
+  { key: 'ok', label: 'On track', tone: 'ok', test: r => r.tone === 'ok' },
+  { key: 'visit', label: 'Awaiting visit', tone: 'wait', test: r => r.tone === 'wait' && r.hasBill },
+  { key: 'nobill', label: 'No bill uploaded', tone: 'wait', test: r => !r.hasBill },
+];
+
+const n0 = (v: number) => Math.round(v).toLocaleString('en-PK');
+const n2 = (v: number) => v.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const day = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { timeZone: 'Asia/Karachi', day: '2-digit', month: 'short' });
+const stamp = (iso: string) => new Date(iso).toLocaleString('en-PK', { timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true });
+const pct = (a: number, b: number) => { const p = Math.round((a / b - 1) * 1000) / 10; return (p > 0 ? '+' : '') + p + '%'; };
+
+type Step = { label: string; date: string; big: string; line1: string; line2: string; done: boolean; ink?: string };
+type Cmp = { label: string; value: number; pct: string; ink: string };
+type Row = {
+  site: ReconSite; co: string; gtl: string; hasBill: boolean; cycle: ReconCycle | null; mf: number;
+  r0At: number | null; r0: number | null; v1: ReconReading | null; v2: ReconReading | null; nextAt: number | null; nextEstimated: boolean;
+  usedSoFar: number | null; rate: number | null; rateBasis: string; hoursLeft: number | null; expected: number | null; expectedReading: number | null;
+  hq: number | null; rmsHour: number | null; lastBilled: number | null; status: string; tone: Tone; steps: Step[]; cmp: Cmp[]; note: string; sort: number;
+};
+
+function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle | null, rmsHour: number | null, m: Master | undefined, now: number): Row {
+  const mf = Number(cycle?.multiplier) || 1;
+  const hasBill = !!(cycle && cycle.reading_date && cycle.baseline_total != null);
+  const r0At = hasBill ? Date.parse(cycle!.reading_date!) : null;
+  const r0 = hasBill ? Number(cycle!.baseline_total) : null;
+  const field = reads.filter(r => r.total_register != null && (r0At == null || Date.parse(r.reading_at) > r0At)).sort((a, b) => Date.parse(a.reading_at) - Date.parse(b.reading_at));
+  // Without a bill, the first field reading starts the cycle.
+  const start = hasBill ? null : field[0] ?? null;
+  const visits = hasBill ? field : field.slice(1);
+  const v1 = visits[0] ?? null, v2 = visits.length > 1 ? visits[visits.length - 1] : null;
+  const baseAt = r0At ?? (start ? Date.parse(start.reading_at) : null), base = r0 ?? (start ? Number(start.total_register) : null);
+  const nextAt = hasBill ? (cycle!.next_reading_date ? Date.parse(cycle!.next_reading_date) : r0At! + 720 * H) : null;
+  const nextEstimated = hasBill && !cycle!.next_reading_date;
+  const latest = v2 ?? v1;
+  let rate: number | null = null, rateBasis = '', usedSoFar: number | null = null, invalid = false;
+  if (latest && base != null && baseAt != null) {
+    usedSoFar = (Number(latest.total_register) - base) * mf;
+    const fromAt = v2 ? Date.parse(v1!.reading_at) : baseAt, fromVal = v2 ? Number(v1!.total_register) : base;
+    const hrs = (Date.parse(latest.reading_at) - fromAt) / H, used = (Number(latest.total_register) - fromVal) * mf;
+    if (hrs > 0 && used >= 0 && usedSoFar >= 0) { rate = used / hrs; rateBasis = v2 ? 'rate between the two visits' : hasBill ? 'rate since the bill' : 'rate since the first reading'; }
+    else invalid = true;
+  }
+  const hoursLeft = nextAt != null && latest ? Math.max(0, (nextAt - Date.parse(latest.reading_at)) / H) : null;
+  const expected = rate == null ? null : hasBill ? usedSoFar! + rate * (hoursLeft ?? 0) : rate * 720;
+  const expectedReading = expected != null && r0 != null ? r0 + expected / mf : null;
+  const hq = site.monthly_limit != null && site.monthly_limit > 0 ? Number(site.monthly_limit) : null;
+  const rms = rmsHour != null && rmsHour > 0 ? rmsHour * 720 : null;
+  const lastBilled = hasBill && cycle!.last_billed_kwh != null ? Number(cycle!.last_billed_kwh) : null;
+
+  let status = '', tone: Tone = 'wait', sort = 5, note = '';
+  if (!hasBill && visits.length === 0 && !start) { status = 'No bill or visit yet'; sort = 7; note = 'Upload the latest bill to start the cycle.'; }
+  else if (!hasBill && rate == null) { status = 'No bill uploaded'; sort = 6; note = 'Upload the bill, or take a 2nd reading for a rate.'; }
+  else if (hasBill && !v1) { status = 'Awaiting 1st visit'; sort = 4; note = 'A 1st visit is needed for a projection.'; }
+  else if (invalid) { status = 'Check reading'; tone = 'high'; sort = 0; note = 'A reading is lower than the one before it, or out of time order.'; }
+  else if (expected != null) {
+    if (lastBilled != null && lastBilled > expected * TOL && lastBilled - expected >= DISCO_MIN_KWH) { status = 'Bill higher than meter'; tone = 'disco'; sort = 1; note = `Last bill ${n0(lastBilled)} kWh is ${pct(lastBilled, expected)} above metered use: raise with the DISCO.`; }
+    else if (rms != null && expected > rms * TOL) { status = 'Above RMS ' + pct(expected, rms); tone = 'high'; sort = 0; note = 'Check for CP supply taken by others, or request an HQ revision if the load has grown.'; }
+    else if (hq != null && expected > hq * TOL) { status = 'Above HQ ' + pct(expected, hq); tone = 'high'; sort = 0; note = 'Metered use is above the HQ locked criteria: investigate or request a revision.'; }
+    else if ((hq != null && expected > hq) || (rms != null && expected > rms)) { status = 'Watch'; tone = 'watch'; sort = 2; note = 'Within 10% above a criterion.'; }
+    else if (hq == null && rms == null) { status = 'Criteria not set'; tone = 'wait'; sort = 3; note = 'No HQ or RMS criteria for this site yet.'; }
+    else { status = 'On track'; tone = 'ok'; sort = 3; note = 'Within HQ and RMS criteria.'; }
+  }
+
+  const flagged = tone === 'high' || tone === 'disco' || tone === 'watch';
+  const s1: Step = start && !hasBill
+    ? { label: 'FIRST READING', date: day(start.reading_at), big: n2(Number(start.total_register)), line1: 'no bill uploaded', line2: 'field reading', done: true }
+    : hasBill ? { label: 'LAST BILL', date: day(cycle!.reading_date!), big: n2(r0!), line1: 'kWh on the bill' + (mf !== 1 ? ` · MF ${mf}` : ''), line2: lastBilled != null ? 'billed ' + n0(lastBilled) : 'bill reading', done: true, ink: '#5a0b68' }
+    : { label: 'LAST BILL', date: '—', big: 'Upload', line1: 'no bill yet', line2: 'Bills page', done: false, ink: '#7a4300' };
+  const visitStep = (label: string, v: ReconReading | null, prevAt: number | null, prevVal: number | null): Step => {
+    if (!v) return { label, date: '', big: '', line1: '', line2: '', done: false };
+    const hrs = prevAt != null ? (Date.parse(v.reading_at) - prevAt) / H : null, used = prevVal != null ? (Number(v.total_register) - prevVal) * mf : null;
+    return { label, date: day(v.reading_at), big: n2(Number(v.total_register)), line1: used != null && hrs != null ? `+${n0(used)} kWh in ${n0(hrs)} h` : 'field reading', line2: used != null && hrs && hrs > 0 ? n2(used / hrs) + ' kWh/h' : '', done: true };
+  };
+  const s2 = v1 ? visitStep('1ST VISIT', v1, baseAt, base) : { label: '1ST VISIT', date: 'pending', big: 'Not done', line1: 'needed for a projection', line2: 'visit now', done: false, ink: '#b0122f' };
+  const overdue = v1 && now - Date.parse(v1.reading_at) > 12 * 24 * H;
+  const s3 = v2 ? visitStep('2ND VISIT', v2, Date.parse(v1!.reading_at), Number(v1!.total_register))
+    : !v1 ? { label: '2ND VISIT', date: '—', big: '—', line1: 'after the 1st visit', line2: '', done: false }
+    : flagged ? { label: '2ND VISIT', date: overdue ? 'overdue' : 'advised', big: overdue ? 'Visit now' : 'Advised', line1: 'to confirm the rate', line2: nextAt ? 'before ' + day(new Date(nextAt).toISOString()) : '', done: false, ink: overdue ? '#b0122f' : '#8a4b00' }
+    : { label: '2ND VISIT', date: 'optional', big: 'Not needed', line1: tone === 'ok' ? 'on track after the 1st visit' : 'optional', line2: tone === 'ok' ? 'OK' : '', done: false, ink: '#0b6b34' };
+  const daysLeft = nextAt != null ? Math.round((nextAt - now) / (24 * H)) : null;
+  const s4: Step = nextAt == null ? { label: 'NEXT BILL', date: '—', big: '?', line1: 'needs the bill date', line2: '', done: false, ink: '#5a0b68' }
+    : { label: 'NEXT BILL', date: day(new Date(nextAt).toISOString()) + (nextEstimated ? ' est.' : ''), big: expectedReading != null ? '≈ ' + n0(expectedReading) : '?', line1: expectedReading != null ? 'expected meter reading' : 'needs the 1st visit', line2: daysLeft == null ? '' : daysLeft > 0 ? `in ${daysLeft} days` : daysLeft === 0 ? 'today' : `${-daysLeft} days ago`, done: false, ink: '#5a0b68' };
+
+  const cmp: Cmp[] = expected == null ? [] : ([['last bill', lastBilled], ['HQ', hq], ['RMS', rms]] as [string, number | null][]).filter(x => x[1]).map(([label, value]) => {
+    const d = expected / value! - 1;
+    return { label, value: value!, pct: pct(expected, value!), ink: d > 0.1 ? '#b0122f' : d > 0 ? '#9a5200' : d < -0.1 && label === 'last bill' ? '#1d4b9b' : '#0b6b34' };
+  });
+  return { site, co: m?.cluster_owner || site.cluster_owner || '—', gtl: m?.ms_gtl || '—', hasBill, cycle, mf, r0At, r0, v1, v2, nextAt, nextEstimated, usedSoFar, rate, rateBasis, hoursLeft, expected, expectedReading, hq, rmsHour, lastBilled, status, tone, steps: [s1, s2, s3, s4], cmp, note, sort };
+}
+
+export default function SiteRecon({ sites, readings, cycles, rmsCriteria, masterSites, regionName, client, renderCompare }: {
+  sites: ReconSite[]; readings: ReconReading[]; cycles: ReconCycle[]; rmsCriteria: Record<string, number>; masterSites: Master[]; regionName: string;
+  client: SupabaseClient | null; renderCompare?: (siteCode: string, actualPerHour: number, hqPerHour: number | null, rmsPerHour: number | null) => React.ReactNode;
+}) {
+  const [filter, setFilter] = useState('all');
+  const [grid, setGrid] = useState('All');
+  const [query, setQuery] = useState('');
+  const [shown, setShown] = useState(40);
+  const [open, setOpen] = useState<string | null>(null);
+
+  const rows = useMemo(() => {
+    const now = Date.now();
+    const byReads = new Map<string, ReconReading[]>();
+    for (const r of readings) { if (String(r.id).startsWith('bill-')) continue; const a = byReads.get(String(r.site_id)) || []; a.push(r); byReads.set(String(r.site_id), a); }
+    const byCycle = new Map<string, ReconCycle>();
+    for (const c of cycles) { if (!c.reading_date || c.baseline_total == null) continue; const o = byCycle.get(c.site_id); if (!o || Date.parse(c.reading_date) > Date.parse(o.reading_date!)) byCycle.set(c.site_id, c); }
+    const master = new Map(masterSites.map(m => [String(m.site_id), m]));
+    return sites.map(s => build(s, byReads.get(String(s.id)) || [], byCycle.get(String(s.id)) ?? null, rmsCriteria[s.site_code] ?? null, master.get(s.site_code), now))
+      .sort((a, b) => a.sort - b.sort || (b.expected ?? -1) - (a.expected ?? -1) || a.site.site_code.localeCompare(b.site.site_code, undefined, { numeric: true }));
+  }, [sites, readings, cycles, rmsCriteria, masterSites]);
+
+  const grids = useMemo(() => [...new Set(rows.map(r => r.site.grid || 'Unknown'))].sort(), [rows]);
+  const scoped = rows.filter(r => (grid === 'All' || (r.site.grid || 'Unknown') === grid) && `${r.site.site_code} ${r.site.grid || ''} ${r.co} ${r.gtl}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const active = FILTERS.find(f => f.key === filter) ?? FILTERS[0];
+  const list = scoped.filter(active.test);
+  useEffect(() => setShown(40), [filter, grid, query, regionName]);
+
+  const withExp = scoped.filter(r => r.expected != null && r.lastBilled != null);
+  const k = {
+    bills: scoped.filter(r => r.hasBill).length, v1: scoped.filter(r => r.v1).length, v2: scoped.filter(r => r.v2).length,
+    exp: withExp.reduce((s, r) => s + r.expected!, 0), last: withExp.reduce((s, r) => s + r.lastBilled!, 0),
+    high: scoped.filter(r => r.tone === 'high').length, disco: scoped.filter(r => r.tone === 'disco').length,
+  };
+  const kpis = [
+    { label: 'BILLS LOADED', value: `${n0(k.bills)} / ${n0(scoped.length)}`, sub: 'last bill reading = R0', c: ['#f3e6f6', '#5a0b68', '#e6cdeb'] },
+    { label: '1ST VISIT DONE', value: n0(k.v1), sub: k.bills ? `${Math.round(100 * scoped.filter(r => r.hasBill && r.v1).length / k.bills)}% of billed sites` : 'after the bill', c: ['#e6f2f9', '#0a4f73', '#cbe2f0'] },
+    { label: '2ND VISIT DONE', value: n0(k.v2), sub: 'optional unless flagged', c: ['#eef6e8', '#2a5f1b', '#d6e9cb'] },
+    { label: 'EXPECTED NEXT BILLS', value: n0(k.exp), sub: `kWh · last bills ${n0(k.last)}`, c: ['#fdf0e3', '#8a4b00', '#f3d8bb'] },
+    { label: 'ABOVE HQ / RMS', value: n0(k.high), sub: 'visit or revise criteria', c: ['#fbe8ec', '#8f0f28', '#f2c9d2'] },
+    { label: 'BILL > METER', value: n0(k.disco), sub: 'raise with the DISCO', c: ['#e7eefc', '#173f86', '#c9d8f5'] },
+  ];
+
+  const exportCsv = () => {
+    const q = (v: unknown) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+    const head = ['Site', 'Sub-region', 'Grid', 'CO', 'GTL', 'Last bill date', 'Last bill reading', 'MF', 'Last billed kWh', '1st visit', '1st reading', '2nd visit', '2nd reading', 'Next bill date', 'Rate kWh/h', 'Expected kWh', 'Expected reading', 'HQ kWh', 'RMS kWh', 'Status'];
+    const lines = list.map(r => [r.site.site_code, r.site.sub_region, r.site.grid, r.co, r.gtl, r.cycle?.reading_date && stamp(r.cycle.reading_date), r.r0, r.mf, r.lastBilled, r.v1 && stamp(r.v1.reading_at), r.v1?.total_register, r.v2 && stamp(r.v2.reading_at), r.v2?.total_register, r.nextAt && stamp(new Date(r.nextAt).toISOString()), r.rate?.toFixed(2), r.expected?.toFixed(0), r.expectedReading?.toFixed(2), r.hq, r.rmsHour && (r.rmsHour * 720).toFixed(0), r.status].map(q).join(','));
+    const blob = new Blob(['﻿' + [head.map(q).join(','), ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `MeterGuard_${regionName}_Bill_Recon.csv`; a.click(); URL.revokeObjectURL(a.href);
+  };
+
+  const openRow = rows.find(r => r.site.id === open) ?? null;
+  return <section className="recon">
+    <div className="recon-head">
+      <div><span className="recon-eyebrow">{regionName.toUpperCase()} · CP BILL RECONCILIATION</span><h2>Site-wise Bill Reconciliation</h2><p>Last DISCO bill → field visits → next bill. The expected bill is projected from metered use after the 1st visit.</p></div>
+      <div className="recon-tools">
+        <label>GRID<select value={grid} onChange={e => setGrid(e.target.value)}><option value="All">All grids</option>{grids.map(g => <option key={g}>{g}</option>)}</select></label>
+        <label>SEARCH<input value={query} onChange={e => setQuery(e.target.value)} placeholder="Site ID, grid or CO" /></label>
+        <button type="button" className="recon-export" onClick={exportCsv}>Export</button>
+      </div>
+    </div>
+    <div className="recon-kpis">{kpis.map(x => <div key={x.label} style={{ background: x.c[0], borderColor: x.c[2] }}><span style={{ color: x.c[1] }}>{x.label}</span><b>{x.value}</b><small>{x.sub}</small></div>)}</div>
+    <div className="recon-chips">{FILTERS.map(f => { const on = f.key === filter; return <button type="button" key={f.key} onClick={() => setFilter(f.key)} className={on ? 'on' : ''}><i style={{ background: TONE[f.tone].head }} />{f.label} <b>{n0(scoped.filter(f.test).length)}</b></button>; })}</div>
+
+    <div className="recon-list">
+      {list.slice(0, shown).map(r => { const t = TONE[r.tone]; return <article key={r.site.id} className="recon-card" style={{ borderColor: t.edge }}>
+        <header>
+          <b className="recon-site">Site {r.site.site_code}</b><span className="recon-meta">{r.site.grid || 'No grid'} · {r.co} / {r.gtl}</span>
+          <span className="recon-status" style={{ background: t.bg, color: t.ink }}>{r.status}</span>
+          <button type="button" className="recon-evidence" onClick={() => setOpen(r.site.id)}>View evidence</button>
+        </header>
+        <div className="recon-tiles">
+          {r.steps.map(s => <div key={s.label} className={'recon-tile' + (s.done ? ' done' : '')}>
+            <div className="recon-tile-head"><span>{s.label}</span><span>{s.date}</span></div>
+            <div className="recon-tile-body"><b style={{ color: s.done ? '#10261b' : s.ink || '#4b5a52' }}>{s.big}</b><span>{s.line1}</span><strong style={{ color: s.done ? s.ink || '#0b6b34' : s.ink || '#3d5246' }}>{s.line2}</strong></div>
+          </div>)}
+          <div className="recon-tile recon-exp" style={{ background: t.bg, borderColor: t.edge }}>
+            <div className="recon-tile-head" style={{ background: t.head, color: '#fff' }}><span>EXPECTED NEXT BILL</span></div>
+            <div className="recon-tile-body">
+              <div className="recon-exp-num"><b>{r.expected == null ? '—' : n0(r.expected)}</b><em>kWh</em></div>
+              <span>{r.expected == null ? r.note : `${r.v2 ? '2 visits' : '1 visit'} · PKR ≈ ${n0(r.expected * PKR_PER_KWH)}`}</span>
+              {r.cmp.map(c => <div key={c.label} className="recon-cmp"><span>vs {c.label} <b>{n0(c.value)}</b></span><b style={{ color: c.ink }}>{c.pct}</b></div>)}
+            </div>
+          </div>
+        </div>
+      </article>; })}
+      {!list.length && <p className="recon-empty">No sites match this filter.</p>}
+      {list.length > shown && <button type="button" className="recon-more" onClick={() => setShown(s => s + 40)}>Show more sites ({n0(list.length - shown)} left)</button>}
+    </div>
+    {openRow && <Evidence row={openRow} client={client} onClose={() => setOpen(null)} renderCompare={renderCompare} />}
+  </section>;
+}
+
+function Evidence({ row: r, client, onClose, renderCompare }: { row: Row; client: SupabaseClient | null; onClose: () => void; renderCompare?: (siteCode: string, a: number, h: number | null, m: number | null) => React.ReactNode }) {
+  const [photos, setPhotos] = useState<Record<string, string>>({});
+  const [compare, setCompare] = useState(false);
+  useEffect(() => {
+    let live = true; setPhotos({});
+    (async () => { for (const v of [r.v1, r.v2]) { if (!v?.total_photo_path || !client) continue; const { data } = await client.storage.from('meter-evidence').createSignedUrl(v.total_photo_path, 600); if (live && data?.signedUrl) setPhotos(p => ({ ...p, [v.id]: data.signedUrl })); } })();
+    return () => { live = false; };
+  }, [r.v1?.id, r.v2?.id, client]);
+  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [onClose]);
+  const openBill = async () => { if (!client || !r.cycle?.bill_pdf_path) return; const { data } = await client.storage.from('meter-bills').createSignedUrl(r.cycle.bill_pdf_path, 300); if (data?.signedUrl) window.open(data.signedUrl, '_blank', 'noopener,noreferrer'); };
+  const t = TONE[r.tone];
+  const baseAt = r.r0At, base = r.r0;
+  const hrs = (a: string | number, b: string | number) => (Date.parse(String(typeof b === 'number' ? new Date(b).toISOString() : b)) - Date.parse(String(typeof a === 'number' ? new Date(a).toISOString() : a))) / H;
+  const photo = (v: ReconReading) => photos[v.id] ? <a href={photos[v.id]} target="_blank" rel="noopener noreferrer"><img src={photos[v.id]} alt={`Total register photo, ${stamp(v.reading_at)}`} /></a> : <div className="recon-nophoto">{v.total_photo_path ? 'Loading photo…' : 'No total-register photo'}</div>;
+  return <div className="recon-overlay" role="dialog" aria-modal="true" aria-label={`Evidence for site ${r.site.site_code}`} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <aside className="recon-drawer">
+      <div className="recon-drawer-head"><div><span>EVIDENCE · HOW THE EXPECTED BILL WAS CALCULATED</span><h3>Site {r.site.site_code}</h3><small>{r.site.sub_region} · {r.site.grid || 'No grid'} · {r.co} / {r.gtl} · MF {r.mf}</small></div><button type="button" aria-label="Close evidence" onClick={onClose}>×</button></div>
+      <div className="recon-drawer-body">
+        <div className="recon-ev-kpis">
+          <div style={{ background: t.bg }}><span>EXPECTED NEXT BILL</span><b>{r.expected == null ? '—' : n0(r.expected) + ' kWh'}</b><small>{r.expected == null ? 'no projection yet' : 'PKR ≈ ' + n0(r.expected * PKR_PER_KWH)}</small></div>
+          <div style={{ background: '#f3e6f6' }}><span>LAST BILL</span><b>{r.lastBilled == null ? '—' : n0(r.lastBilled) + ' kWh'}</b><small>{r.expected != null && r.lastBilled ? 'expected ' + pct(r.expected, r.lastBilled) : r.hasBill ? 'units not on bill' : 'no bill uploaded'}</small></div>
+          <div style={{ background: t.bg }}><span>VERDICT</span><b style={{ color: t.ink }}>{r.status}</b><small>{r.note}</small></div>
+        </div>
+        <ol className="recon-steps">
+          <li><h4>Last bill reading (R0)</h4>{r.hasBill ? <><p>Bill {new Date(r.cycle!.billing_month + 'T00:00:00Z').toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' })} · read <b>{stamp(r.cycle!.reading_date!)}</b><br />Total register <b>{n2(r.r0!)} kWh</b>{r.cycle!.baseline_peak != null && r.cycle!.baseline_offpeak != null ? ` (off-peak ${n2(Number(r.cycle!.baseline_offpeak))} + peak ${n2(Number(r.cycle!.baseline_peak))})` : ''}<br />{r.lastBilled != null ? `Billed ${n0(r.lastBilled)} kWh · ` : ''}MF {r.mf}</p>{r.cycle!.bill_pdf_path && <button type="button" className="recon-link" onClick={openBill}>Open bill PDF</button>}</> : <p>No bill uploaded for this site. Upload it on the <b>Bills</b> page: its reading starts the cycle.</p>}</li>
+          <li><h4>1st field visit</h4>{r.v1 ? <><p><b>{stamp(r.v1.reading_at)}</b>{r.v1.submitter_name ? ` · ${r.v1.submitter_name}${r.v1.submitter_mobile ? ', ' + r.v1.submitter_mobile : ''}` : ''}<br />Total register <b>{n2(Number(r.v1.total_register))} kWh</b></p>
+            {base != null && baseAt != null && <pre>{`${n2(Number(r.v1.total_register))} − ${n2(base)} = ${n2((Number(r.v1.total_register) - base) * r.mf)} kWh × MF ${r.mf}\n${stamp(new Date(baseAt).toISOString())} → ${stamp(r.v1.reading_at)} = ${n2(hrs(baseAt, r.v1.reading_at))} h\nRate = ${n2((Number(r.v1.total_register) - base) * r.mf / hrs(baseAt, r.v1.reading_at))} kWh/h`}</pre>}
+            <div className="recon-photos">{photo(r.v1)}</div></> : <p>Not done yet. A 1st visit after the bill is needed for a projection.</p>}</li>
+          <li><h4>2nd field visit {r.v2 ? <em className="ok">done · confirms the rate</em> : <em>optional</em>}</h4>{r.v2 && r.v1 ? <><p><b>{stamp(r.v2.reading_at)}</b>{r.v2.submitter_name ? ` · ${r.v2.submitter_name}` : ''} · Total register <b>{n2(Number(r.v2.total_register))} kWh</b></p>
+            <pre>{`Since 1st visit: ${n2((Number(r.v2.total_register) - Number(r.v1.total_register)) * r.mf)} kWh ÷ ${n2(hrs(r.v1.reading_at, r.v2.reading_at))} h = ${n2(r.rate!)} kWh/h`}{base != null && baseAt != null ? `\nSince the bill: ${n2((Number(r.v2.total_register) - base) * r.mf)} kWh ÷ ${n2(hrs(baseAt, r.v2.reading_at))} h = ${n2((Number(r.v2.total_register) - base) * r.mf / hrs(baseAt, r.v2.reading_at))} kWh/h` : ''}</pre>
+            <div className="recon-photos">{photo(r.v2)}</div></> : <p>Without a 2nd visit the projection uses the {r.rateBasis || 'rate since the bill'}.</p>}</li>
+          <li><h4>Expected next bill</h4>{r.expected != null ? <><p>Next reading date <b>{r.nextAt ? stamp(new Date(r.nextAt).toISOString()) : '—'}</b>{r.nextEstimated ? ' (estimated: bill date + 30 days)' : ''}</p>
+            <pre className="exp">{r.hasBill ? `Used so far: ${n2(r.usedSoFar!)} kWh\nRemaining: ${n2(r.hoursLeft ?? 0)} h × ${n2(r.rate!)} kWh/h = ${n0((r.hoursLeft ?? 0) * r.rate!)} kWh\nExpected = ${n0(r.usedSoFar!)} + ${n0((r.hoursLeft ?? 0) * r.rate!)} = ${n0(r.expected)} kWh\nExpected meter reading ≈ ${n2(r.expectedReading!)}` : `No bill date: one month = ${n2(r.rate!)} kWh/h × 720 h = ${n0(r.expected)} kWh`}</pre></> : <p>{r.note}</p>}</li>
+          <li><h4>Compare and decide</h4>{r.cmp.length ? <table><thead><tr><th>Basis</th><th>Per hour</th><th>Per month</th><th>Expected vs</th></tr></thead><tbody>{r.cmp.map(c => <tr key={c.label}><td>{c.label === 'last bill' ? 'Last bill' : c.label === 'HQ' ? 'HQ locked criteria' : 'RMS'}</td><td>{n2(c.value / 720)}</td><td>{n0(c.value)}</td><td style={{ color: c.ink }}>{c.pct}</td></tr>)}</tbody></table> : <p>No criteria to compare yet.</p>}
+            <div className="recon-verdict" style={{ background: t.bg, color: t.ink }}><b>{r.status}.</b> {r.note}</div>
+            {r.rate != null && renderCompare && <button type="button" className="recon-link" onClick={() => setCompare(c => !c)}>{compare ? 'Hide 3-month billing' : 'Compare last 3 billed months'}</button>}
+            {compare && r.rate != null && renderCompare?.(r.site.site_code, r.rate, r.hq != null ? r.hq / 720 : null, r.rmsHour)}
+          </li>
+        </ol>
+      </div>
+    </aside>
+  </div>;
+}
