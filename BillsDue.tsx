@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { CalendarClock, ClipboardCopy, ExternalLink } from 'lucide-react';
 import type { BillCycle, BillSite } from './BillUpload';
+import { dayIn } from './readingDates';
 
 export type SiteAccount = { site_id: string; consumer_id: string | null; reference_no: string | null; ru?: string | null; disco?: string | null };
 type Status = 'overdue' | 'due' | 'none' | 'ok';
@@ -50,11 +51,24 @@ export default function BillsDue({ region, sites, cycles, accounts, siteDisco }:
       const d = (a?.disco || siteDisco.get(s.id) || regionDisco || '').toUpperCase() || null;
       const read = c?.reading_date ? Date.parse(c.reading_date) : null;
       const issued = c?.issuance_date ? Date.parse(c.issuance_date) : read != null ? read + ISSUE_LAG * DAY : null;
-      const expected = issued != null ? issued + CYCLE * DAY : null;
-      const status: Status = expected == null ? 'none' : now >= expected + GRACE * DAY ? 'overdue' : now >= expected ? 'due' : 'ok';
+      // The latest bill that should be out by today: the meter is read on the same day every month, and the bill is
+      // issued about ISSUE_LAG days later. Count every monthly reading after the last bill that should already be billed.
+      let latestRead: number | null = null, missing = 0;
+      if (read != null) {
+        const d = new Date(read + 5 * 3600e3), day = d.getUTCDate();
+        for (let k = 1; k <= 36; k++) {
+          const t = dayIn(d.getUTCFullYear(), d.getUTCMonth() + k, day);
+          if (t + ISSUE_LAG * DAY > now) break;
+          latestRead = t; missing++;
+        }
+      }
+      const expected = latestRead != null ? latestRead + ISSUE_LAG * DAY : issued != null ? issued + CYCLE * DAY : null;
+      const status: Status = read == null ? 'none' : missing === 0 ? 'ok' : missing >= 2 || now >= expected! + GRACE * DAY ? 'overdue' : 'due';
+      const dueMonth = latestRead != null ? new Date(latestRead + 5 * 3600e3).toISOString().slice(0, 7) : null;
+      const firstMissing = read != null && missing ? new Date(dayIn(new Date(read + 5 * 3600e3).getUTCFullYear(), new Date(read + 5 * 3600e3).getUTCMonth() + 1, 1) + 5 * 3600e3).toISOString().slice(0, 7) : null;
       const ref = a?.reference_no && a.reference_no.length === 14 ? a.reference_no : null;
-      return { site: s, disco: d, consumer: a?.consumer_id ?? null, ref, ru: a?.ru || 'U', last: c, read, expected, status };
-    }).sort((x, y) => (x.expected ?? 0) - (y.expected ?? 0) || x.site.site_code.localeCompare(y.site.site_code, undefined, { numeric: true }));
+      return { site: s, disco: d, consumer: a?.consumer_id ?? null, ref, ru: a?.ru || 'U', last: c, read, expected, status, missing, dueMonth, firstMissing };
+    }).sort((x, y) => y.missing - x.missing || x.site.site_code.localeCompare(y.site.site_code, undefined, { numeric: true }));
   }, [sites, cycles, accounts, siteDisco, regionDisco]);
 
   const discos = useMemo(() => [...new Set(rows.map(r => r.disco ?? 'Unknown'))].sort(), [rows]);
@@ -81,7 +95,7 @@ export default function BillsDue({ region, sites, cycles, accounts, siteDisco }:
 
   return <section className="mg-reading-panel mg-due">
     <div className="mg-section-title"><CalendarClock size={20} /> Bill Due Tracker — {region}</div>
-    <p>Each site's next bill is expected about {CYCLE} days after its last bill was issued. Sites whose new bill should be out are listed here every day. Press <b>Open bill</b>: the DISCO page opens with the site's number filled in (LESCO) or copied (FESCO / MEPCO / GEPCO). Type the CAPTCHA, save the bill as PDF and drop it in <b>DISCO Bill Upload — Bulk</b> — the app reads the 1st total reading and matches the site by itself.</p>
+    <p>A site's meter is read on the same day every month and the bill is issued about {ISSUE_LAG} days later. This list shows, as of today, the latest bill each site should already have, and how many monthly bills are missing since the last one uploaded. Press <b>Open bill</b>: the DISCO page opens with the site's number filled in (LESCO) or copied (FESCO / MEPCO / GEPCO). Type the CAPTCHA, save the bill as PDF and drop it in <b>DISCO Bill Upload — Bulk</b> — the app reads the 1st total reading and matches the site by itself.</p>
     <div className="mg-due-chips">
       {(['overdue', 'due', 'none', 'ok'] as Status[]).map(st => <button key={st} type="button" className={'mg-due-chip ' + st + (filter === st ? ' on' : '')} onClick={() => { setFilter(st); setLimit(50); }}><b>{count(st)}</b>{label[st]}</button>)}
       <button type="button" className={'mg-due-chip all' + (filter === 'all' ? ' on' : '')} onClick={() => setFilter('all')}><b>{rows.length}</b>All sites</button>
@@ -91,14 +105,14 @@ export default function BillsDue({ region, sites, cycles, accounts, siteDisco }:
       <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Site ID or consumer ID" />
     </div>
     {toast && <div className="mg-bill-note info">{toast}<button type="button" onClick={() => setToast('')} aria-label="Dismiss">×</button></div>}
-    <div className="table-wrap"><table className="mg-bill-table mg-due-table"><thead><tr><th>Site</th><th>DISCO</th><th>Consumer ID / Ref</th><th>Last bill</th><th>New bill expected</th><th>Status</th><th /></tr></thead>
+    <div className="table-wrap"><table className="mg-bill-table mg-due-table"><thead><tr><th>Site</th><th>DISCO</th><th>Consumer ID / Ref</th><th>Last bill</th><th>Latest bill due</th><th>Status</th><th /></tr></thead>
       <tbody>{shown.slice(0, limit).map(r => <tr key={r.site.id}>
         <td><b>{r.site.site_code}</b><small>{r.site.grid ?? ''}</small></td>
         <td>{r.disco ?? '—'}</td>
         <td>{r.consumer ?? '—'}<small>{r.ref ? spacedRef(r.ref) + (r.ru ? ' ' + r.ru : '') : 'Reference not known'}</small></td>
         <td>{r.last ? monthLabel(r.last.billing_month) : '—'}<small>{r.read ? 'read ' + fmt(r.read) : 'No bill uploaded'}</small></td>
-        <td>{fmt(r.expected)}</td>
-        <td><span className={'mg-due-tag ' + r.status}>{label[r.status]}</span></td>
+        <td>{r.dueMonth ? monthLabel(r.dueMonth) + ' bill' : r.expected ? 'Next: ' + fmt(r.expected) : '—'}<small>{r.dueMonth ? 'issued ~' + fmt(r.expected) : r.expected ? 'not issued yet' : ''}</small></td>
+        <td><span className={'mg-due-tag ' + r.status}>{label[r.status]}</span>{r.missing > 0 && <small>{r.missing === 1 ? '1 bill missing' : `${r.missing} bills missing (${monthLabel(r.firstMissing!).slice(0, 3)}–${monthLabel(r.dueMonth!).slice(0, 3)})`}</small>}</td>
         <td>{canOpen(r)
           ? <button type="button" className={'photo-btn' + (opened.has(r.site.id) ? ' done' : '')} onClick={() => open(r)}>{r.disco === 'LESCO' ? <ExternalLink size={14} /> : <ClipboardCopy size={14} />} {opened.has(r.site.id) ? 'Opened' : 'Open bill'}</button>
           : <small>{!r.disco ? 'DISCO not known' : 'Consumer ID / ref not known'}</small>}</td>
