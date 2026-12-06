@@ -139,9 +139,8 @@ export function BillingOverview({ hb, region, onOpen }: { hb: HB; region: string
       {card('Billed consumption', nf(total) + ' kWh', `${nf(rows.length)} billed sites`, 'info')}
       {card(`Change vs ${monthLabel(pm)}`, (sameTotal - lastTotal >= 0 ? '+' : '') + nf(sameTotal - lastTotal) + ' kWh', `${pct(lastTotal ? (sameTotal - lastTotal) / lastTotal * 100 : null)} · ${nf(both.length)} sites billed both months`, sameTotal > lastTotal ? 'bad' : 'ok', sameTotal > lastTotal ? <TrendingUp size={15} /> : <TrendingDown size={15} />)}
       {card('Achievement', assessed.length ? (within / assessed.length * 100).toFixed(1) + '%' : '—', `${nf(within)} of ${nf(assessed.length)} sites within criteria +10%`, 'ok', <CheckCircle2 size={15} />)}
-      {card('Good', nf(down.length), `sites reduced vs ${monthLabel(pm)}`, 'ok')}
-      {card('Bad', nf(up.length), `sites increased vs ${monthLabel(pm)}`, 'bad')}
-      {card('High bills flagged', nf(flagged.length), `${nf(flagged.reduce((a, r) => a + r.excess, 0))} kWh above criteria`, 'bad', <AlertTriangle size={15} />)}
+      {card('Consumption reduced', nf(down.length), `sites billed lower than ${monthLabel(pm)} · ${nf(up.length)} higher`, 'ok', <TrendingDown size={15} />)}
+      {card('High bills flagged', nf(flagged.length), `billed above criteria +10% · ${nf(flagged.reduce((a, r) => a + r.excess, 0))} kWh excess`, 'bad', <AlertTriangle size={15} />)}
     </div>
 
     <h3 className="hb-h">2 · High bills categorization</h3>
