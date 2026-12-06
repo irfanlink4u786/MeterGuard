@@ -410,7 +410,7 @@ return C6HQOverviewInner;
     
 // Management verification: uses consecutive TOTAL-register observations only.
 type VerificationStatus='pending'|'invalid'|'missing'|'normal'|'revision'|'investigate';
-function ConsumptionVerification({sites,readings,masterSites,rmsCriteria,regionName,mfBySite={},cycles=[]}:{sites:Site[];readings:Reading[];masterSites:MasterSite[];rmsCriteria:Record<string,number>;regionName:string;mfBySite?:Record<string,number>;cycles?:BillCycle[]}){
+export function ConsumptionVerification({sites,readings,masterSites,rmsCriteria,regionName,mfBySite={},cycles=[]}:{sites:Site[];readings:Reading[];masterSites:MasterSite[];rmsCriteria:Record<string,number>;regionName:string;mfBySite?:Record<string,number>;cycles?:BillCycle[]}){
  const [region,setRegion]=useState(regionName);useEffect(()=>setRegion(regionName),[regionName]);const [grid,setGrid]=useState('All');const [state,setState]=useState('All');const [query,setQuery]=useState('');
  const masterMap=useMemo(()=>new Map(masterSites.map(m=>[String(m.site_id),m])),[masterSites]);
  const rows=useMemo(()=>{const groups=new Map<string,Reading[]>();for(const r of readings){const a=groups.get(String(r.site_id))||[];a.push(r);groups.set(String(r.site_id),a)}return sites.filter(site=>regionKeyOf(site.sub_region)===regionKeyOf(regionName)).map(site=>{
@@ -627,7 +627,7 @@ export default function App(){
 
      const billReadings=useMemo<Reading[]>(()=>cycles.filter(c=>c.reading_date&&c.baseline_total!=null).map(c=>({id:'bill-'+c.id,site_id:c.site_id,reading_at:c.reading_date!,peak:Number(c.baseline_peak??0),off_peak:Number(c.baseline_offpeak??0),photo_path:'',peak_photo_path:null,off_peak_photo_path:null,total_photo_path:null,total_register:Number(c.baseline_total),connection_status:'unknown',notes:'DISCO bill reading (R0)',supervisor_name:null,submitter_name:'DISCO bill · '+new Date(c.billing_month+'T00:00:00Z').toLocaleDateString('en-GB',{month:'short',year:'numeric',timeZone:'UTC'}),submitter_mobile:null,created_by:''})),[cycles]);
      const evidenceReadings=useMemo(()=>[...readings,...billReadings],[readings,billReadings]);
-     const mfBySite=useMemo(()=>{const m:Record<string,number>={};for(const c of [...cycles].sort((a,b)=>Date.parse(a.reading_date??'0')-Date.parse(b.reading_date??'0')))m[c.site_id]=Number(c.multiplier)||1;return m},[cycles]);
+     
      const selectedSite=sites.find(s=>s.id===selected);const selectedBill=cycles.filter(c=>c.site_id===selected&&c.reading_date&&c.baseline_total!=null).sort((a,b)=>Date.parse(b.reading_date!)-Date.parse(a.reading_date!))[0]??null;const previous=useMemo(()=>readings.filter(r=>r.site_id===selected).sort((a,b)=>new Date(b.reading_at).getTime()-new Date(a.reading_at).getTime())[0],[readings,selected]);const intervalPreview=useMemo(()=>{if(!previous||!peak||!offPeak)return null;const days=(new Date(pstToIso(date)).getTime()-new Date(previous.reading_at).getTime())/86400000;const units=(Number(peak)-previous.peak)+(Number(offPeak)-previous.off_peak);return {days,units,daily:days>0?units/days:null}},[previous,peak,offPeak,date]);
 
      
@@ -724,7 +724,7 @@ export default function App(){
      
      
      {tab==='monthly'&&<ManagementInsights mode="monthly"/>}
-    {tab==='evidence'&&<><section className="mg-evidence-verification"><div className="mg-section-title"><Gauge size={19}/> Site Investigation Results</div><p className="mg-evidence-intro">Review consecutive meter readings, compare actual hourly consumption against HQ and RMS criteria, investigate abnormal sites, and inspect supporting meter photographs.</p><ConsumptionVerification sites={sites} readings={evidenceReadings} masterSites={masterSites} rmsCriteria={rmsCriteria} regionName={region} mfBySite={mfBySite} cycles={cycles}/></section>{selectedSite&&<SiteVisibility site={selectedSite} readings={readings} openPhoto={openPhoto}/>}</>}
+    {tab==='evidence'&&<section className="mg-evidence-verification"><SiteRecon sites={sites.filter(site=>regionKeyOf(site.sub_region)===regionKeyOf(region))} readings={evidenceReadings} cycles={cycles} rmsCriteria={rmsCriteria} masterSites={masterSites} regionName={region} client={supabase} renderCompare={(code,actual,hq,rms)=>supabase?<PostReadingBillingResult key={code} siteId={code} actualPerHour={actual} hqPerHour={hq} rmsPerHour={rms} client={supabase}/>:null}/></section>}
 
 
      <footer>Meter Guard · Commercial Power Audit & Theft Monitoring <span>Actual usage is calculated from consecutive cumulative register readings.</span></footer></div><nav className="mg-bottom-nav" aria-label="Mobile navigation"><button onClick={leaveRegion}><MapPin size={20}/><span>{regionInfo.short}</span></button><button className={tab==='reading-form'?'active':''} onClick={()=>{setTab('reading-form');window.scrollTo(0,0)}}><Camera size={20}/><span>Reading</span></button><button className={tab==='evidence'?'active':''} onClick={()=>{setTab('evidence');window.scrollTo(0,0)}}><ShieldCheck size={20}/><span>Results</span></button><button onClick={()=>setMobileMenu(true)}><Menu size={20}/><span>Menu</span></button></nav></div>
