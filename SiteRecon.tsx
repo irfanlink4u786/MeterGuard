@@ -155,7 +155,16 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
     const usable = (c: ReconCycle | undefined, rs: ReconReading[]) => {
       if (!c) return null;
       const after = rs.filter(r => r.total_register != null && Date.parse(r.reading_at) > Date.parse(c.reading_date!)).map(r => Date.parse(r.reading_at));
-      return after.length && Math.min(...after) - Date.parse(c.reading_date!) > 90 * 24 * H ? null : c;
+      if (!after.length) return c;
+      if (Math.min(...after) - Date.parse(c.reading_date!) > 90 * 24 * H) return null;
+      // The bill reading must be on the same register as the field readings: if the jump from the bill to the first
+      // field reading is not plausible (> 60 kWh/h, or > 8x the billed level), the bill is ignored and the estimate
+      // comes from the field readings alone.
+      const first = rs.filter(r => r.total_register != null && Date.parse(r.reading_at) === Math.min(...after))[0];
+      const hrs = (Date.parse(first.reading_at) - Date.parse(c.reading_date!)) / H, used = (Number(first.total_register) - Number(c.baseline_total)) * (Number(c.multiplier) || 1);
+      const level = c.last_billed_kwh ? Number(c.last_billed_kwh) / 720 : 0;
+      if (hrs > 0 && (used < 0 || used / hrs > 60 || (level > 0 && used / hrs > level * 8))) return null;
+      return c;
     };
     return sites.map(s => build(s, byReads.get(String(s.id)) || [], usable(byCycle.get(String(s.id)), byReads.get(String(s.id)) || []), rmsCriteria[s.site_code] ?? null, master.get(s.site_code), now, readingDay(String(s.id))))
       .sort((a, b) => a.sort - b.sort || (b.expected ?? -1) - (a.expected ?? -1) || a.site.site_code.localeCompare(b.site.site_code, undefined, { numeric: true }));
