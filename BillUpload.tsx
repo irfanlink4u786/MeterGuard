@@ -255,7 +255,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
     <VisitPlan client={client} region={region} sites={sites} cycles={cycles} accounts={accounts} />
     <BillsDue region={region} sites={sites} cycles={cycles} accounts={accounts} siteDisco={siteDisco} />
     <section className="mg-reading-panel">
-      <div className="mg-section-title"><FileText size={20} /> Read a DISCO bill PDF</div>
+      <div className="mg-section-title"><FileText size={20} /> DISCO Bill Upload — Single Bill</div>
       <p>Choose the site and its electricity bill. The app reads the <b>meter reading date</b> and <b>total register</b> (or peak and off-peak) from the bill, plus MF, units and reference number. Check the values, then save. The bill reading becomes the site's starting reading for the next field visits.</p>
       <form onSubmit={save} className="mg-bill-grid">
         <div className="mg-bill-left">
@@ -291,7 +291,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
     </section>
 
     <section className="mg-reading-panel">
-      <div className="mg-section-title"><UploadCloud size={19} /> Bulk upload — many bills at once</div>
+      <div className="mg-section-title"><UploadCloud size={19} /> DISCO Bill Upload — Bulk (PDF, ZIP or Merged File)</div>
       <p>Choose the bill PDFs for {region}, a <b>.zip</b> of them, or a <b>merged PDF</b> with one bill on each page (e.g. LESCO's merged bills). Each bill is matched to its site by the <b>consumer ID or reference number</b> printed on it, or by the site ID in the file name. A bill not yet linked waits for review: pick its site once and the app remembers it for every later month. A bill is saved automatically only when its reading date is found and present − previous × MF matches the units printed on it; every other bill stays below for you to review. Scanned bills take about 7–10 seconds each, so keep this page open.</p>
       <label className={'btn mg-bill-bulk-btn' + (bulkRunning ? ' disabled' : '')}><UploadCloud size={16} /> {bulkRunning ? 'Reading bills…' : 'Choose bill PDFs or a .zip'}
         <input type="file" accept="application/pdf,.pdf,.zip,application/zip,application/x-zip-compressed" multiple hidden disabled={bulkRunning} onChange={e => { const fs = [...(e.target.files ?? [])]; e.target.value = ''; if (fs.length) runBulk(fs); }} /></label>
@@ -306,7 +306,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
     <CorporateImport client={client} region={region} sites={sites} cycles={cycles} onSaved={onSaved} />
 
     <section className="mg-reading-panel">
-      <div className="mg-section-title"><FileText size={19} /> Bills recorded in {region} · {nf(cycles.length)}</div>
+      <div className="mg-section-title"><FileText size={19} /> Recorded DISCO Bills — {region} · {nf(cycles.length)}</div>
       <input className="mg-bill-filter" value={listQuery} onChange={e => setListQuery(e.target.value)} placeholder="Filter by site ID" />
       <div className="table-wrap"><table className="mg-bill-table"><thead><tr><th>Site</th><th>Bill month</th><th>Reading date</th><th>Total register</th><th>Peak / Off-peak</th><th>MF</th><th>Units billed</th><th>Bill</th></tr></thead>
         <tbody>{listed.slice(0, 300).map(c => { const s = siteById.get(c.site_id); return <tr key={c.id}><td><b>{s?.site_code ?? '—'}</b><small>{s?.grid ?? ''}</small></td><td>{monthLabel(c.billing_month)}</td><td>{pkt(c.reading_date)}</td><td>{nf(c.baseline_total, 2)}</td><td>{c.baseline_peak == null && c.baseline_offpeak == null ? '—' : `${nf(c.baseline_peak, 2)} / ${nf(c.baseline_offpeak, 2)}`}</td><td>{nf(c.multiplier, 2)}</td><td>{nf(c.last_billed_kwh)}</td><td>{c.bill_pdf_path ? <button type="button" className="photo-btn" onClick={() => openPdf(c.bill_pdf_path)}>View PDF</button> : '—'}</td></tr>; })}

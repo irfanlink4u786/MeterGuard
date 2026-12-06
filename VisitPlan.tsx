@@ -102,7 +102,7 @@ export default function VisitPlan({ client, region, sites, cycles, accounts }: {
 
   const label: Record<Phase, string> = { now: 'Visit now', week: `Next ${HORIZON} days`, later: 'Later', unknown: 'Date unknown' };
   return <section className="mg-reading-panel mg-due mg-visit">
-    <div className="mg-section-title"><CalendarCheck size={20} /> Field visit plan — high-billing sites · {region}</div>
+    <div className="mg-section-title"><CalendarCheck size={20} /> High-Billing Site Visit Plan — {region}</div>
     <p>Sites billed more than 10% above their criteria in 2 of {months}. Each is listed against its predicted <b>DISCO meter reading date</b> (same day as its last bill, or its DISCO batch's reading day). Field staff should record the meter within <b>±{WINDOW} days</b> of that date, so the reading lines up with the next bill — no need to wait for the bill or the corporate report.</p>
     <div className="mg-due-chips">
       {(['now', 'week', 'later', 'unknown'] as Phase[]).map(p => <button key={p} type="button" className={'mg-due-chip ' + ({ now: 'overdue', week: 'due', later: 'ok', unknown: 'none' } as const)[p] + (phase === p ? ' on' : '')} onClick={() => setPhase(p)}><b>{p === 'week' ? count('now') + count('week') : count(p)}</b>{label[p]}</button>)}

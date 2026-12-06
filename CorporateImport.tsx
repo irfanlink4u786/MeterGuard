@@ -127,7 +127,7 @@ export default function CorporateImport({ client, region, sites, cycles, onSaved
 
   const skipped = rows ? Object.entries(rows.filter(r => r.skip).reduce<Record<string, number>>((a, r) => { a[r.skip!] = (a[r.skip!] ?? 0) + 1; return a; }, {})) : [];
   return <section className="mg-reading-panel">
-    <div className="mg-section-title"><FileSpreadsheet size={20} /> DISCO corporate billing file — all bill readings at once</div>
+    <div className="mg-section-title"><FileSpreadsheet size={20} /> DISCO Corporate Billing Import</div>
     <p>Upload the DISCO's corporate billing file (.xlsx or .csv, e.g. LESCO's <i>ZONG_CORPORATE_BILLING</i>). Every {region} site in it gets its bill reading: present kWh register, units, MF (checked as present − previous × MF = units) and the meter reading date. If the file has no reading date, it is taken as the site's DISCO reading day just before the issue date.</p>
     <label className={'btn mg-bill-bulk-btn' + (busy ? ' disabled' : '')}><UploadCloud size={16} /> {name && rows ? name : 'Choose corporate billing file'}
       <input type="file" accept=".xlsx,.csv" hidden disabled={busy} onChange={e => { choose(e.target.files?.[0] ?? null); e.target.value = ''; }} /></label>

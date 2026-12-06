@@ -65,7 +65,7 @@ export default function BillsDue({ region, sites, cycles, accounts, siteDisco }:
     setOpened(s => new Set(s).add(r.site.id));
     if (r.disco === 'LESCO') {
       openLesco(r.consumer, r.ref, r.ru);
-      setToast(`Site ${r.site.site_code}: LESCO opened in a new tab. Type the 4-digit CAPTCHA → View/Print Bill → Ctrl+P → Save as PDF, then drop the PDF in Bulk upload below.`);
+      setToast(`Site ${r.site.site_code}: LESCO opened in a new tab. Type the 4-digit CAPTCHA → View/Print Bill → Ctrl+P → Save as PDF, then drop the PDF in “DISCO Bill Upload — Bulk” below.`);
       return;
     }
     const url = r.disco ? PITC[r.disco] : undefined;
@@ -73,15 +73,15 @@ export default function BillsDue({ region, sites, cycles, accounts, siteDisco }:
     if (!url || !id) return;
     try { await navigator.clipboard.writeText(id); } catch { /* clipboard blocked: the number is shown in the message */ }
     window.open(url, '_blank', 'noopener');
-    setToast(`Site ${r.site.site_code}: ${r.ref ? 'reference ' + spacedRef(r.ref) : 'customer ID ' + r.consumer} copied. On the ${r.disco} page ${r.ref ? '' : 'choose "Customer ID", '}paste it (Ctrl+V), type the CAPTCHA, Search → save the bill as PDF, then drop it in Bulk upload below.`);
+    setToast(`Site ${r.site.site_code}: ${r.ref ? 'reference ' + spacedRef(r.ref) : 'customer ID ' + r.consumer} copied. On the ${r.disco} page ${r.ref ? '' : 'choose "Customer ID", '}paste it (Ctrl+V), type the CAPTCHA, Search → save the bill as PDF, then drop it in “DISCO Bill Upload — Bulk” below.`);
   }
 
   const canOpen = (r: (typeof rows)[number]) => r.disco === 'LESCO' ? !!(r.consumer || r.ref) : !!(r.disco && PITC[r.disco] && (r.ref || r.consumer));
   const label: Record<Status, string> = { overdue: 'Overdue', due: 'Due now', none: 'No bill yet', ok: 'Up to date' };
 
   return <section className="mg-reading-panel mg-due">
-    <div className="mg-section-title"><CalendarClock size={20} /> Bills due — {region}</div>
-    <p>Each site's next bill is expected about {CYCLE} days after its last bill was issued. Sites whose new bill should be out are listed here every day. Press <b>Open bill</b>: the DISCO page opens with the site's number filled in (LESCO) or copied (FESCO / MEPCO / GEPCO). Type the CAPTCHA, save the bill as PDF and drop it in <b>Bulk upload</b> — the app reads the 1st total reading and matches the site by itself.</p>
+    <div className="mg-section-title"><CalendarClock size={20} /> Bill Due Tracker — {region}</div>
+    <p>Each site's next bill is expected about {CYCLE} days after its last bill was issued. Sites whose new bill should be out are listed here every day. Press <b>Open bill</b>: the DISCO page opens with the site's number filled in (LESCO) or copied (FESCO / MEPCO / GEPCO). Type the CAPTCHA, save the bill as PDF and drop it in <b>DISCO Bill Upload — Bulk</b> — the app reads the 1st total reading and matches the site by itself.</p>
     <div className="mg-due-chips">
       {(['overdue', 'due', 'none', 'ok'] as Status[]).map(st => <button key={st} type="button" className={'mg-due-chip ' + st + (filter === st ? ' on' : '')} onClick={() => { setFilter(st); setLimit(50); }}><b>{count(st)}</b>{label[st]}</button>)}
       <button type="button" className={'mg-due-chip all' + (filter === 'all' ? ' on' : '')} onClick={() => setFilter('all')}><b>{rows.length}</b>All sites</button>
