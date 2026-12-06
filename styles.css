@@ -371,3 +371,40 @@ th{background:#f4f8f6;color:#46695c}
 .mg-sq-pdf iframe{width:100%;height:760px;border:1px solid #d7e3dc;border-radius:10px;margin-top:10px;background:#f6f8f7}
 .mg-sq-pdf a.photo-btn{display:inline-flex;align-items:center;gap:6px;text-decoration:none}
 @media(max-width:1100px){.mg-sq-grid{grid-template-columns:1fr}.mg-sq-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Overview / High Bill Review / Field Cases */
+.hb{display:flex;flex-direction:column;gap:14px;color:#14352c}
+.hb-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:#fff;border:1px solid #d7e3dc;border-radius:14px;padding:12px 16px}
+.hb-bar label{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600}
+.hb-bar select{height:38px;border:1px solid #cfdcd5;border-radius:9px;padding:0 10px;background:#fff}
+.hb-bar>span{font-size:13px;color:#52685e;margin-left:auto}
+.hb-bar label.photo-btn{cursor:pointer}.hb-bar .busy{opacity:.6;cursor:wait}
+.hb-h{margin:8px 0 0;font-size:17px;padding:10px 14px;background:#eef6f2;border-left:4px solid #0a7a5a;border-radius:0}
+.hb-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.hb-kpi{background:#fff;border:1px solid #d7e3dc;border-top:4px solid #8aa39a;border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:4px}
+.hb-kpi span{font-size:12px;color:#52685e;font-weight:600;display:flex;gap:5px;align-items:center}.hb-kpi strong{font-size:22px}.hb-kpi em{font-style:normal;font-size:12px;color:#63786d}
+.hb-kpi.ok{border-top-color:#0a7a5a}.hb-kpi.ok strong{color:#0a7a5a}.hb-kpi.bad{border-top-color:#c0392b}.hb-kpi.bad strong{color:#b3261e}.hb-kpi.info{border-top-color:#d4a017}
+.hb-split{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.hb-split>div{border-radius:10px;padding:10px;font-size:12px;display:flex;flex-direction:column;gap:2px}.hb-split b{font-size:20px}
+.hb-split .a{background:#e6f4ee;color:#0b5a42}.hb-split .b{background:#fdeee9;color:#8a2f17}
+.hb-actions{display:flex;gap:10px;flex-wrap:wrap}.hb-actions button{display:inline-flex;align-items:center;gap:6px}
+.hb-table{overflow:auto;background:#fff;border:1px solid #d7e3dc;border-radius:12px}
+.hb-table table{width:100%;border-collapse:collapse;font-size:13px}
+.hb-table th{background:#eef6f2;text-align:left;padding:9px 10px;white-space:nowrap;font-weight:700;color:#21483c;position:sticky;top:0}
+.hb-table td{padding:8px 10px;border-bottom:1px solid #edf2ef;white-space:nowrap}.hb-table td.wrap{white-space:normal;min-width:200px}
+.hb-table td small{display:block;color:#7a8e85;font-size:11px}.hb-table td.bad{color:#b3261e;font-weight:600}.hb-table td.ok{color:#0a7a5a;font-weight:600}
+.hb-empty{text-align:center;color:#7a8e85;padding:18px!important}
+.hb-two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.hb-trend{display:flex;align-items:flex-end;gap:8px;background:#fff;border:1px solid #d7e3dc;border-radius:12px;padding:14px;overflow-x:auto}
+.hb-trend>div{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:52px;font-size:11px;color:#52685e}
+.hb-trend i{display:block;width:34px;background:#d4a017;border-radius:5px 5px 0 0}.hb-trend .on i{background:#0a7a5a}
+.hb-note{font-size:12.5px;color:#52685e;margin:0}.hb-note.bad{color:#b3261e}
+.hb-msg{border-radius:10px;padding:10px 14px;font-size:13px}.hb-msg.ok{background:#e6f4ee;color:#0b5a42}.hb-msg.bad{background:#fdeee9;color:#8a2f17}.hb-msg.info{background:#eef3f8;color:#24425e}.hb-msg ul{margin:6px 0 0 16px}
+.hb-chips,.hb-subtabs{display:flex;gap:8px;flex-wrap:wrap}
+.hb-chips button,.hb-subtabs button{border:1px solid #cfdcd5;background:#fff;border-radius:999px;padding:7px 14px;font-size:13px;cursor:pointer;display:inline-flex;gap:8px;align-items:center}
+.hb-chips button.on{background:#0a5a48;color:#fff;border-color:#0a5a48}
+.hb-subtabs button{border-radius:10px;font-weight:600}.hb-subtabs button b{background:#fff;border-radius:999px;padding:1px 8px;font-size:12px}
+.hb-subtabs button.a{background:#e6f4ee;color:#0b5a42;border-color:#bfe0d1}.hb-subtabs button.b{background:#fdeee9;color:#8a2f17;border-color:#f3cbbd}
+.hb-subtabs button.on{outline:2px solid #14352c}
+.hb-tag{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:600}.hb-tag.pend{background:#fdeee9;color:#8a2f17}.hb-tag.info{background:#fff4d6;color:#7a5600}.hb-tag.ok{background:#e6f4ee;color:#0b5a42}
+@media(max-width:1000px){.hb-two{grid-template-columns:1fr}.hb-split{grid-template-columns:repeat(2,1fr)}}
