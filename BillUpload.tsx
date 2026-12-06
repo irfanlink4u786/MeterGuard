@@ -3,10 +3,11 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { FileText, UploadCloud, X } from 'lucide-react';
 import { readBillPdf, openBillPdf, accountKey, type BillFields } from './billPdf';
 import { unzipSync } from 'fflate';
+import BillsDue from './BillsDue';
 
 type Bill = BillFields & { ocr: boolean };
 type BulkItem = { file: File; page?: number; pages?: number; site?: BillSite; matchedBy?: string; status: 'waiting' | 'reading' | 'saved' | 'review' | 'error'; text: string; bill?: Bill };
-type Account = { site_id: string; consumer_id: string | null; reference_no: string | null };
+type Account = { site_id: string; consumer_id: string | null; reference_no: string | null; ru?: string | null; disco?: string | null };
 
 /** One page of a merged PDF as its own PDF, so each site keeps only its own bill. */
 async function pagePdf(file: File, page: number): Promise<File> {
@@ -55,6 +56,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
   const [bulkRunning, setBulkRunning] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [reviewing, setReviewing] = useState<BulkItem | null>(null);
+  const [siteDisco, setSiteDisco] = useState<Map<string, string | null>>(() => new Map());
 
   // DISCO accounts (consumer ID / reference no.) of the sites this user can see: used to match merged bills to sites.
   useEffect(() => {
@@ -62,11 +64,13 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
     (async () => {
       const all: Account[] = [];
       for (let from = 0; ; from += 1000) {
-        const { data, error } = await client.from('meter_site_accounts').select('site_id,consumer_id,reference_no').range(from, from + 999);
+        const { data, error } = await client.from('meter_site_accounts').select('site_id,consumer_id,reference_no,ru,disco').range(from, from + 999);
         if (error || !data) break;
         all.push(...data); if (data.length < 1000) break;
       }
       if (live) setAccounts(all);
+      const { data: d } = await client.from('meter_sites').select('id,disco').not('disco', 'is', null);
+      if (live && d) setSiteDisco(new Map(d.map(r => [r.id as string, r.disco as string])));
     })();
     return () => { live = false; };
   }, [client]);
@@ -246,6 +250,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved }: {
   }
 
   return <div className="mg-bill">
+    <BillsDue region={region} sites={sites} cycles={cycles} accounts={accounts} siteDisco={siteDisco} />
     <section className="mg-reading-panel">
       <div className="mg-section-title"><FileText size={20} /> Read a DISCO bill PDF</div>
       <p>Choose the site and its electricity bill. The app reads the <b>meter reading date</b> and <b>total register</b> (or peak and off-peak) from the bill, plus MF, units and reference number. Check the values, then save. The bill reading becomes the site's starting reading for the next field visits.</p>
