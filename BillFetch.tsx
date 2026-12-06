@@ -28,6 +28,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   const [onlyDue, setOnlyDue] = useState(true);
   const [disco, setDisco] = useState('all');
   const [current, setCurrent] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'warn' | 'err' | 'info'; text: string } | null>(null);
   const runningRef = useRef(false), currentRef = useRef<string | null>(null), queueRef = useRef<Row[]>([]);
   const regionDisco = REGION_DISCO[region.match(/\d/)?.[0] ?? ''] ?? null;
 
@@ -71,7 +72,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
 
   const fetchable = (r: Row) => WEB_DISCOS.has(r.disco) && (r.disco === 'LESCO' ? !!(r.consumer || r.ref) : !!r.ref);
   const discos = useMemo(() => [...new Set(rows.filter(fetchable).map(r => r.disco))].sort(), [rows]);
-  const queue = useMemo(() => rows.filter(r => fetchable(r) && (!onlyDue || r.missing > 0) && (disco === 'all' || r.disco === disco)), [rows, onlyDue, disco]);
+  const queue = useMemo(() => rows.filter(r => fetchable(r) && (!onlyDue || r.missing > 0 || state[r.site.id]) && (disco === 'all' || r.disco === disco)), [rows, onlyDue, disco, state]);
   const noAccount = rows.filter(r => !fetchable(r)).length;
   useEffect(() => { queueRef.current = queue; }, [queue]);
   const setRow = (id: string, s: Partial<State>) => setState(m => ({ ...m, [id]: { ...(m[id] ?? { status: 'pending', text: '' }), ...s } as State }));
@@ -90,10 +91,10 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   }
 
   /** Saves a fetched bill against its site when it checks out; otherwise keeps it for review. */
-  async function handle(r: Row, file: File) {
+  async function handle(r: Row, file: File, read?: Awaited<ReturnType<typeof readBillPdf>>) {
     setRow(r.site.id, { status: 'reading', text: 'Reading the bill…', file });
     let bill: Awaited<ReturnType<typeof readBillPdf>>;
-    try { bill = await readBillPdf(file, t => setRow(r.site.id, { text: t })); }
+    try { bill = read ?? await readBillPdf(file, t => setRow(r.site.id, { text: t })); }
     catch (e) { setRow(r.site.id, { status: 'review', text: 'Could not read the bill (' + (e instanceof Error ? e.message : String(e)) + '). Download it and use Bulk Bill Upload.' }); return; }
     const month = bill.billMonth ?? (bill.readingDate ? bill.readingDate.slice(0, 7) : null);
     const ids = [accountKey(bill.reference).slice(0, 14), accountKey(bill.consumerId)].filter(Boolean);
@@ -123,12 +124,30 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     } catch (e) { setRow(r.site.id, { status: 'error', text: e instanceof Error ? e.message : String(e) }); }
   }
 
+  /** A bill saved with the "Save this bill to MeterGuard" button: the site is found from the bill's own account numbers. */
+  async function manual(file: File) {
+    setNotice({ kind: 'info', text: 'Bill received from the DISCO page — reading it…' });
+    try {
+      const bill = await readBillPdf(file);
+      const ids = [accountKey(bill.reference).slice(0, 14), accountKey(bill.consumerId)].filter(Boolean);
+      const r = rows.find(x => ids.includes(accountKey(x.ref)) || ids.includes(accountKey(x.consumer)));
+      if (!r) {
+        const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = `Bill_${ids[0] || 'web'}.pdf`; a.click();
+        setNotice({ kind: 'warn', text: `This bill (${bill.reference ? 'ref ' + bill.reference : bill.consumerId ? 'consumer ' + bill.consumerId : 'account not read'}) is not linked to a ${region} site yet. The PDF was downloaded — save it once through Bulk Bill Upload and pick the site; its next bills will then save here automatically.` });
+        return;
+      }
+      await handle(r, file, bill);
+      setNotice({ kind: 'ok', text: `Bill for site ${r.site.site_code} received — see its row below for the result.` });
+    } catch (e) { setNotice({ kind: 'err', text: 'Could not read the bill: ' + (e instanceof Error ? e.message : String(e)) }); }
+  }
+
   // Messages from the add-on.
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
       if (e.source !== window || e.data?.source !== 'mg-ext') return;
       const m = e.data;
       if (m.type === 'ready') { setExt(m.version || '1'); return; }
+      if (m.type === 'mg-bill' && !m.site) { void manual(b64File(m.pdf, 'Bill_web.pdf')); return; }
       const id = currentRef.current, r = id ? queueRef.current.find(x => x.site.id === id) ?? rows.find(x => x.site.id === id) : undefined;
       if (!r || (m.site && m.site !== r.site.site_code)) return;
       if (m.type === 'mg-bill-status') {
@@ -154,12 +173,13 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
 
   return <section className="mg-reading-panel mg-fetch">
     <div className="mg-section-title"><Globe size={20} /> Fetch Latest Bills from the DISCO website — {region}</div>
-    <p>Press <b>Start</b>. The bill page of the next site opens with its reference number already filled in; you type only the CAPTCHA code and press Enter. The bill is then saved to MeterGuard by itself (reading, units and 12-month history), the tab closes and the next site opens. A bill is saved only when its readings check out against the units printed on it; anything else is kept here for you to check.</p>
+    <p>Press <b>Start</b>. The bill page of the next site opens with its reference number already filled in; you type only the CAPTCHA code and press Enter. The bill is then saved to MeterGuard by itself (reading, units and 12-month history), the tab closes and the next site opens. A bill is saved only when its readings check out against the units printed on it; anything else is kept here for you to check. If a bill page is open but nothing happens, press the green <b>⚡ Save this bill to MeterGuard</b> button at the bottom-right of the bill — keep this page open in another tab.</p>
     {!ext && <div className="mg-bill-note warn mg-fetch-install"><PlugZap size={18} /><div><b>Install the MeterGuard Bill Fetch add-on once (Chrome or Edge).</b>
       <ol><li><a href={EXT_ZIP} download>Download the add-on</a> and unzip it (Extract All) to a folder you keep. The folder you pick in step 3 must contain <code>manifest.json</code>.</li>
         <li>Open <code>chrome://extensions</code> (Edge: <code>edge://extensions</code>) and turn on <b>Developer mode</b>.</li>
         <li>Click <b>Load unpacked</b> and choose the unzipped folder, then reload this page.</li></ol>
       <small>While a bill is saved, the browser shows "MeterGuard Bill Fetch started debugging this browser" for a second — that is how it prints the bill to PDF.</small></div></div>}
+    {notice && <div className={'mg-bill-note ' + notice.kind}>{notice.text}<button type="button" onClick={() => setNotice(null)} aria-label="Dismiss">×</button></div>}
     <div className="mg-due-chips">
       <span className="mg-due-chip all on"><b>{queue.length}</b>{onlyDue ? 'Bills due' : 'Sites'}</span>
       <span className="mg-due-chip ok"><b>{count('saved')}</b>Saved</span>

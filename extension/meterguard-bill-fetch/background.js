@@ -40,6 +40,14 @@ async function capture(tabId, job, pageUrl) {
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     if (msg.type === 'mg-fetch') { await openJob({ ...msg.job, appTab: sender.tab.id }); reply({ ok: true }); return; }
+    if (msg.type === 'mg-save-manual') {
+      const tabs = await chrome.tabs.query({ url: ['https://meterguard-51oi-three.vercel.app/*', 'https://*.vercel.app/*', 'http://localhost/*'] });
+      const app = tabs.find(t => /meterguard/i.test(t.url || '')) || tabs[0];
+      if (!app) { reply({ ok: false, error: 'Open MeterGuard → Fetch Latest Bills (Web) in another tab first, then press again.' }); return; }
+      reply({ ok: true });
+      await capture(sender.tab.id, { appTab: app.id, site: null, closeTab: false }, msg.url);
+      return;
+    }
     const jobs = await getJobs(), job = sender.tab && jobs[sender.tab.id];
     if (msg.type === 'mg-job?') { reply({ job: job || null }); return; }
     if (!job) { reply({ ok: false }); return; }

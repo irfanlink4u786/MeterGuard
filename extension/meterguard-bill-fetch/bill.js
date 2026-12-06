@@ -2,8 +2,33 @@
 // It fills the site's reference number and puts the cursor in the CAPTCHA box; the CAPTCHA is typed by the user.
 // When the bill itself is on screen it asks the add-on to save it as PDF for MeterGuard.
 (async () => {
-  const { job } = await chrome.runtime.sendMessage({ type: 'mg-job?' }).catch(() => ({ job: null }));
-  if (!job) return;
+
+  // Bill pages not opened from MeterGuard (or where the automatic save did not start): a button saves the bill.
+  function saveButton(siteLabel) {
+    if (document.getElementById('mg-save-btn')) return;
+    const b = document.createElement('button'); b.id = 'mg-save-btn';
+    b.textContent = '⚡ Save this bill to MeterGuard';
+    b.style.cssText = 'position:fixed;z-index:2147483647;right:18px;bottom:18px;padding:12px 18px;border:0;border-radius:12px;background:#164d43;color:#fff;font:700 15px system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.3);cursor:pointer';
+    b.onclick = async () => {
+      b.disabled = true; b.textContent = 'Saving to MeterGuard…';
+      const r = await chrome.runtime.sendMessage({ type: 'mg-save-manual', url: location.href }).catch(e => ({ ok: false, error: String(e) }));
+      b.textContent = r && r.ok ? '✓ Sent to MeterGuard — see Fetch Latest Bills' : '✗ ' + ((r && r.error) || 'Could not send') ;
+      b.style.background = r && r.ok ? '#15803d' : '#b91c1c';
+      if (!(r && r.ok)) setTimeout(() => { b.disabled = false; b.textContent = '⚡ Save this bill to MeterGuard'; b.style.background = '#164d43'; }, 5000);
+    };
+    document.documentElement.appendChild(b);
+    const st = document.createElement('style'); st.textContent = '@media print{#mg-save-btn{display:none!important}}'; document.documentElement.appendChild(st);
+  }
+  async function manualOnly() {
+    for (let i = 0; i < 12; i++) {
+      const t = [document.body ? document.body.innerText : '', ...[...document.querySelectorAll('iframe,frame')].map(f => { try { return f.contentDocument.body.innerText; } catch { return ''; } })].join('\n').toUpperCase();
+      if (/REFERENCE\s*NO/.test(t) && /(UNITS\s*CONSUMED|PRESENT|METER\s*NO|BILL\s*MONTH)/.test(t) && /(PAYABLE|DUE\s*DATE|BILL\s*MONTH)/.test(t)) { saveButton(); return; }
+      await new Promise(r => setTimeout(r, 500));
+    }
+  }
+  const reply = await chrome.runtime.sendMessage({ type: 'mg-job?' }).catch(() => null);
+  const job = reply && reply.job;
+  if (!job) { manualOnly(); return; }
 
   const visible = el => !!el && el.offsetParent !== null && !el.disabled;
   const status = (s, text) => chrome.runtime.sendMessage({ type: 'mg-page-status', status: s, text }).catch(() => {});
@@ -101,4 +126,5 @@
   await Promise.all([...document.images].map(i => i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; setTimeout(r, 4000); })));
   await new Promise(r => setTimeout(r, 700));
   chrome.runtime.sendMessage({ type: 'mg-bill-ready', url: location.href, mine: !!mine });
+  setTimeout(() => saveButton(), 6000);
 })();
