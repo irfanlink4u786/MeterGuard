@@ -100,7 +100,7 @@ export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle 
   const flagged = tone === 'high' || tone === 'disco' || tone === 'watch';
   const s1: Step = start && !hasBill
     ? { label: 'NOTED READING', date: day(start.reading_at), big: n2(Number(start.total_register)), line1: 'starting point', line2: 'no bill needed', done: true }
-    : hasBill ? { label: 'LAST BILL', date: day(cycle!.reading_date!), big: n2(r0!), line1: 'kWh on the bill' + (mf !== 1 ? ` · MF ${mf}` : ''), line2: lastBilled != null ? 'billed ' + n0(lastBilled) : 'bill reading', done: true, ink: '#5a0b68' }
+    : hasBill ? { label: 'LAST BILL', date: day(cycle!.reading_date!), big: n2(r0!), line1: 'kWh on the bill' + (mf !== 1 ? ` · MF ${mf}` : ''), line2: lastBilled != null ? 'billed ' + n0(lastBilled) : 'bill reading', done: true, ink: '#0b6851' }
     : { label: 'LAST BILL', date: '—', big: 'Upload', line1: 'no bill yet', line2: 'Bills page', done: false, ink: '#7a4300' };
   const visitStep = (label: string, v: ReconReading | null, prevAt: number | null, prevVal: number | null): Step => {
     if (!v) return { label, date: '', big: '', line1: '', line2: '', done: false };
@@ -114,8 +114,8 @@ export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle 
     : flagged ? { label: '2ND VISIT', date: overdue ? 'overdue' : 'advised', big: overdue ? 'Visit now' : 'Advised', line1: 'to confirm the rate', line2: nextAt ? 'before ' + day(new Date(nextAt).toISOString()) : '', done: false, ink: overdue ? '#b0122f' : '#8a4b00' }
     : { label: '2ND VISIT', date: 'optional', big: 'Not needed', line1: tone === 'ok' ? 'on track after the 1st visit' : 'optional', line2: tone === 'ok' ? 'OK' : '', done: false, ink: '#0b6b34' };
   const daysLeft = nextAt != null ? Math.round((nextAt - now) / (24 * H)) : null;
-  const s4: Step = nextAt == null ? { label: 'NEXT BILL', date: '—', big: '?', line1: hasBill ? 'needs the bill date' : 'reading day not known yet', line2: '', done: false, ink: '#5a0b68' }
-    : { label: 'NEXT BILL', date: day(new Date(nextAt).toISOString()) + (nextEstimated ? ' est.' : ''), big: expectedReading != null ? '≈ ' + n0(expectedReading) : '?', line1: expectedReading != null ? (hasBill ? 'expected meter reading' : 'projected from noted readings') : hasBill ? 'needs the 1st visit' : 'needs a 2nd noted reading', line2: daysLeft == null ? '' : daysLeft > 0 ? `in ${daysLeft} days` : daysLeft === 0 ? 'today' : `${-daysLeft} days ago`, done: false, ink: '#5a0b68' };
+  const s4: Step = nextAt == null ? { label: 'NEXT BILL', date: '—', big: '?', line1: hasBill ? 'needs the bill date' : 'reading day not known yet', line2: '', done: false, ink: '#0b6851' }
+    : { label: 'NEXT BILL', date: day(new Date(nextAt).toISOString()) + (nextEstimated ? ' est.' : ''), big: expectedReading != null ? '≈ ' + n0(expectedReading) : '?', line1: expectedReading != null ? (hasBill ? 'expected meter reading' : 'projected from noted readings') : hasBill ? 'needs the 1st visit' : 'needs a 2nd noted reading', line2: daysLeft == null ? '' : daysLeft > 0 ? `in ${daysLeft} days` : daysLeft === 0 ? 'today' : `${-daysLeft} days ago`, done: false, ink: '#0b6851' };
 
   const cmp: Cmp[] = expected == null ? [] : ([['last bill', lastBilled], ['HQ', hq], ['RMS', rms]] as [string, number | null][]).filter(x => x[1]).map(([label, value]) => {
     const d = expected / value! - 1;
@@ -166,7 +166,7 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
     high: scoped.filter(r => r.tone === 'high').length, disco: scoped.filter(r => r.tone === 'disco').length,
   };
   const kpis = [
-    { label: 'BILLS LOADED', value: `${n0(k.bills)} / ${n0(scoped.length)}`, sub: 'last bill reading = R0', c: ['#f3e6f6', '#5a0b68', '#e6cdeb'] },
+    { label: 'BILLS LOADED', value: `${n0(k.bills)} / ${n0(scoped.length)}`, sub: 'last bill reading = R0', c: ['#e6f6f2', '#0b6851', '#cdebe3'] },
     { label: '1ST VISIT DONE', value: n0(k.v1), sub: k.bills ? `${Math.round(100 * scoped.filter(r => r.hasBill && r.v1).length / k.bills)}% of billed sites` : 'after the bill', c: ['#e6f2f9', '#0a4f73', '#cbe2f0'] },
     { label: '2ND VISIT DONE', value: n0(k.v2), sub: 'optional unless flagged', c: ['#eef6e8', '#2a5f1b', '#d6e9cb'] },
     { label: 'EXPECTED NEXT BILLS', value: n0(k.exp), sub: `kWh · last bills ${n0(k.last)}`, c: ['#fdf0e3', '#8a4b00', '#f3d8bb'] },
@@ -244,7 +244,7 @@ function Evidence({ row: r, client, onClose, renderCompare }: { row: Row; client
       <div className="recon-drawer-body">
         <div className="recon-ev-kpis">
           <div style={{ background: t.bg }}><span>EXPECTED NEXT BILL</span><b>{r.expected == null ? '—' : n0(r.expected) + ' kWh'}</b><small>{r.expected == null ? 'no projection yet' : 'PKR ≈ ' + n0(r.expected * PKR_PER_KWH)}</small></div>
-          <div style={{ background: '#f3e6f6' }}><span>LAST BILL</span><b>{r.lastBilled == null ? '—' : n0(r.lastBilled) + ' kWh'}</b><small>{r.expected != null && r.lastBilled ? 'expected ' + pct(r.expected, r.lastBilled) : r.hasBill ? 'units not on bill' : 'no bill uploaded'}</small></div>
+          <div style={{ background: '#e6f6f2' }}><span>LAST BILL</span><b>{r.lastBilled == null ? '—' : n0(r.lastBilled) + ' kWh'}</b><small>{r.expected != null && r.lastBilled ? 'expected ' + pct(r.expected, r.lastBilled) : r.hasBill ? 'units not on bill' : 'no bill uploaded'}</small></div>
           <div style={{ background: t.bg }}><span>VERDICT</span><b style={{ color: t.ink }}>{r.status}</b><small>{r.note}</small></div>
         </div>
         <ol className="recon-steps">
