@@ -20,7 +20,10 @@
     const st = document.createElement('style'); st.textContent = '@media print{#mg-save-btn{display:none!important}}'; document.documentElement.appendChild(st);
   }
   async function manualOnly() {
+    const capBox = () => [...document.querySelectorAll('input[type=text],input:not([type])')].some(i => i.offsetParent !== null && /captcha|code|verif/i.test(i.name + ' ' + i.id + ' ' + (i.placeholder || '')));
+    const byPage = () => !capBox() && !document.getElementById('searchTextBox') && (/\/bill\w*\.aspx/i.test(location.pathname) && !/menu|login|default/i.test(location.pathname) || [...document.querySelectorAll('a,input,button')].some(l => /print\s*bill/i.test(l.innerText || l.value || '')));
     for (let i = 0; i < 12; i++) {
+      if (byPage()) { saveButton(); return; }
       const t = [document.body ? document.body.innerText : '', ...[...document.querySelectorAll('iframe,frame')].map(f => { try { return f.contentDocument.body.innerText; } catch { return ''; } })].join('\n').toUpperCase();
       if (/REFERENCE\s*NO/.test(t) && /(UNITS\s*CONSUMED|PRESENT|METER\s*NO|BILL\s*MONTH)/.test(t) && /(PAYABLE|DUE\s*DATE|BILL\s*MONTH)/.test(t)) { saveButton(); return; }
       await new Promise(r => setTimeout(r, 500));
@@ -54,14 +57,16 @@
   const text = () => [ownText(), ...frames().map(x => x.doc && x.doc.body ? x.doc.body.innerText.toUpperCase() : '')].join('\n');
   const digits = s => (s || '').replace(/\D/g, '');
 
+  const billPage = () => /\/bill\w*\.aspx/i.test(location.pathname) && !/menu|login|default/i.test(location.pathname)
+    || [...document.querySelectorAll('a,input,button')].some(l => /print\s*bill/i.test(l.innerText || l.value || ''));
   const isBill = (t = text()) => {
     return /REFERENCE\s*NO/.test(t) && /(UNITS\s*CONSUMED|PRESENT\s*READING|PREVIOUS\s*READING|METER\s*NO|BILL\s*MONTH)/.test(t) && /(PAYABLE|DUE\s*DATE|BILL\s*MONTH)/.test(t);
   };
   // The bill may still be loading: give it a few seconds before deciding what page this is.
-  let billShown = isBill();
-  for (let i = 0; !billShown && i < 12 && !document.getElementById('searchTextBox'); i++) { await new Promise(r => setTimeout(r, 500)); billShown = isBill(); }
+  let billShown = isBill() || (billPage() && !captchaBox() && !document.getElementById('searchTextBox'));
+  for (let i = 0; !billShown && i < 12 && !document.getElementById('searchTextBox'); i++) { await new Promise(r => setTimeout(r, 500)); billShown = isBill() || (billPage() && !captchaBox()); }
   // Bill only inside a frame: open the frame as the page itself, so the whole bill prints to PDF.
-  if (billShown && !isBill(ownText())) {
+  if (billShown && isBill() && !isBill(ownText())) {
     const fr = frames().find(x => x.doc && x.doc.body && isBill(x.doc.body.innerText.toUpperCase()));
     const src = fr && fr.f.src;
     if (src && /^https?:/.test(src) && sessionStorage.getItem('mg-frame') !== src) {
