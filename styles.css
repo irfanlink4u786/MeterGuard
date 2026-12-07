@@ -426,11 +426,7 @@ th{background:#f4f8f6;color:#46695c}
 .hb-carry{display:block;color:#b45309;font-weight:600;font-size:11px;margin-top:2px}
 
 /* Overall (all sub-regions) */
-.mg-welcome-overall{position:relative;z-index:2;display:flex;align-items:center;gap:18px;width:min(1440px,calc(100% - 40px));margin:0 auto 18px;padding:18px 26px;border-radius:18px;border:1px solid #f5c84c;background:linear-gradient(120deg,rgba(17,94,72,.92),rgba(184,134,11,.85));color:#fff;cursor:pointer;text-align:left;box-shadow:0 10px 30px rgba(0,0,0,.25)}
-.mg-welcome-overall span{font:800 22px system-ui;color:#ffd75e}
-.mg-welcome-overall strong{font-size:30px;font-weight:800}
-.mg-welcome-overall em{font-style:normal;opacity:.9;flex:1}
-.mg-welcome-overall:hover{filter:brightness(1.08)}
+.mg-welcome-central{grid-column:1/-1;justify-self:center;width:min(100%,460px)}
 .mg-overall{min-height:100vh;background:#f3f7f5;padding:22px clamp(12px,3vw,36px)}
 .mg-overall-head{display:flex;gap:18px;align-items:center;background:linear-gradient(120deg,#0c3b30,#145c48);color:#fff;border-radius:18px;padding:20px 24px;margin-bottom:18px}
 .mg-overall-head button{display:inline-flex;gap:6px;align-items:center;background:#ffffff1f;color:#fff;border:1px solid #ffffff40;border-radius:10px;padding:9px 14px;font-weight:700;cursor:pointer}
