@@ -37,9 +37,20 @@ export default function ReadingSnapForm(p: {
   const [history, setHistory] = useState<{ month: string; kwh: number }[]>([]);
   useEffect(() => {
     setHistory([]); if (!p.selected) return;
-    void p.client.from('meter_bill_history_lines').select('month,kwh').eq('site_id', p.selected).order('month', { ascending: false }).limit(3)
-      .then(({ data }) => setHistory(((data ?? []) as { month: string; kwh: number | null }[]).filter(h => h.kwh != null).map(h => ({ month: h.month, kwh: Number(h.kwh) })).reverse()));
-  }, [p.selected, p.client]);
+    const code = p.sites.find(x => x.id === p.selected)?.site_code;
+    let live = true;
+    void Promise.all([
+      p.client.from('meter_bill_history_lines').select('month,kwh').eq('site_id', p.selected).order('month', { ascending: false }).limit(3),
+      code ? p.client.from('mg_billing_by_site').select('billing_month,billed_kwh').eq('site_id', code).order('billing_month', { ascending: false }).limit(3) : Promise.resolve({ data: [] }),
+    ]).then(([a, b]) => {
+      // Bill history printed on the DISCO bill first; monthly billing data fills any missing month.
+      const m = new Map<string, number>();
+      for (const h of ((b.data ?? []) as { billing_month: string; billed_kwh: number | null }[])) if (h.billed_kwh != null) m.set(h.billing_month.slice(0, 7), Number(h.billed_kwh));
+      for (const h of ((a.data ?? []) as { month: string; kwh: number | null }[])) if (h.kwh != null) m.set(h.month.slice(0, 7), Number(h.kwh));
+      if (live) setHistory([...m.entries()].sort((x, y) => x[0].localeCompare(y[0])).slice(-3).map(([month, kwh]) => ({ month: month + '-01', kwh })));
+    });
+    return () => { live = false; };
+  }, [p.selected, p.client, p.sites]);
   const put = (r: Register, s: Slot) => setSlots(x => ({ ...x, [r]: { ...x[r], ...s } }));
 
   async function siteFromRef(ref?: string) {
@@ -133,6 +144,7 @@ export default function ReadingSnapForm(p: {
 
     {(t != null || pk != null) && <section className="rf-result">
       <span className={sumOk == null ? '' : sumOk ? 'ok' : 'bad'}>{sumOk == null ? 'Total = Peak + Off-peak' : sumOk ? '✓ Total = Peak + Off-peak' : `✗ Peak + Off-peak = ${nf((pk ?? 0) + (op ?? 0))}`}</span>
+      {t != null && ((pk != null && pk > t) || (op != null && op > t)) && <span className="bad">Peak or Off-peak is larger than Total — check the registers are not swapped</span>}
       {since && since.units < 0 && <span className="bad">Total is lower than the last reading — check the Total photo</span>}
     </section>}
 
