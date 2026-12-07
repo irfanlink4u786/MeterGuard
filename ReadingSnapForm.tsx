@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { Camera, Pencil, Check, AlertTriangle, Loader2, MapPin, RotateCcw } from 'lucide-react';
+import { Camera, Pencil, Check, AlertTriangle, Loader2, MapPin, RotateCcw, Image as ImageIcon } from 'lucide-react';
 import { scanMeterPhoto, codeRegister, type Register } from './meterPhoto';
 import { withPrior, type Prior, type ScanResult } from './MeterPhotoScan';
 
@@ -32,6 +32,8 @@ export default function ReadingSnapForm(p: {
   const [editing, setEditing] = useState<Register | null>(null);
   const [siteNote, setSiteNote] = useState('');
   const site = p.sites.find(s => s.id === p.selected);
+  const urls = useMemo(() => Object.fromEntries((['total', 'peak', 'off_peak'] as Register[]).map(r => [r, p.photos[r] ? URL.createObjectURL(p.photos[r]!) : ''])) as Record<Register, string>, [p.photos.total, p.photos.peak, p.photos.off_peak]);
+  useEffect(() => () => { Object.values(urls).forEach(u => u && URL.revokeObjectURL(u)); }, [urls]);
   const put = (r: Register, s: Slot) => setSlots(x => ({ ...x, [r]: { ...x[r], ...s } }));
 
   async function siteFromRef(ref?: string) {
@@ -110,16 +112,19 @@ export default function ReadingSnapForm(p: {
             {wasEdited && <span className="rf-tag">Edited</span>}
             <label className="rf-cam">{s.busy ? <Loader2 size={16} className="spin" /> : has ? <RotateCcw size={15} /> : <Camera size={16} />}{has ? 'Retake' : 'Snap'}
               <input type="file" accept="image/*" capture="environment" hidden disabled={s.busy || p.busy} onChange={e => { void snap(R.key, e.target.files?.[0] ?? null); e.target.value = ''; }} /></label>
+            <label className="rf-gal" title="Choose from gallery"><ImageIcon size={16} /><span>Gallery</span>
+              <input type="file" accept="image/*" hidden disabled={s.busy || p.busy} onChange={e => { void snap(R.key, e.target.files?.[0] ?? null); e.target.value = ''; }} /></label>
           </div>
-          {s.lcd && <img src={s.lcd} alt={`${R.label} display`} className="rf-lcd" />}
-          {has && <div className="rf-value">
+          {(s.lcd || urls[R.key]) && <img src={s.lcd || urls[R.key]} alt={`${R.label} display`} className="rf-lcd" />}
+          {s.busy && <small className="rf-note"><Loader2 size={13} className="spin" /> Reading the meter…</small>}
+          {(has || s.busy) && <div className="rf-value">
             {isEdit
               ? <input autoFocus type="number" step="0.01" inputMode="decimal" value={p.values[R.key]} placeholder="kWh as on the display"
                   onChange={e => { p.setValue(R.key, e.target.value); put(R.key, { note: 'Entered by hand — saved as edited', warn: false }); if (!p.edited.includes(R.key)) p.setEdited([...p.edited, R.key]); }} />
-              : <strong>{p.values[R.key] === '' ? '—' : nf(Number(p.values[R.key]))}<small> kWh</small></strong>}
+              : <strong>{s.busy ? '…' : p.values[R.key] === '' ? '—' : nf(Number(p.values[R.key]))}<small> kWh</small></strong>}
             <button type="button" className="rf-edit" onClick={() => setEditing(isEdit ? null : R.key)}>{isEdit ? <><Check size={15} /> Done</> : <><Pencil size={14} /> Edit</>}</button>
           </div>}
-          {s.note && <small className={'rf-note' + (s.warn ? ' warn' : '')}>{s.warn && <AlertTriangle size={13} />}{s.note}</small>}
+          {s.note && !s.busy && <small className={'rf-note' + (s.warn ? ' warn' : '')}>{s.warn && <AlertTriangle size={13} />}{s.note}</small>}
         </div>;
       })}
     </section>
@@ -128,6 +133,15 @@ export default function ReadingSnapForm(p: {
       <span className={sumOk == null ? '' : sumOk ? 'ok' : 'bad'}>{sumOk == null ? 'Total = Peak + Off-peak' : sumOk ? '✓ Total = Peak + Off-peak' : `✗ Peak + Off-peak = ${nf((pk ?? 0) + (op ?? 0))}`}</span>
       {since && <span className={critDay != null && since.perDay > critDay * 1.1 ? 'bad' : 'ok'}>{nf(since.units, 0)} kWh in {nf(since.days, 1)} days · <b>{nf(since.perDay, 1)} kWh/day</b>{critDay != null ? ` vs ${nf(critDay, 1)}` : ''}</span>}
       {since && since.units < 0 && <span className="bad">Reading is lower than the last one — retake the Total photo</span>}
+    </section>}
+
+    {REG.some(R => p.photos[R.key]) && <section className="rf-evidence">
+      <span className="rf-lbl">Evidence {REG.filter(R => p.photos[R.key]).length}/3</span>
+      <div className="rf-ev-grid">{REG.map(R => <figure key={R.key} className={'rf-ev rf-' + R.tone}>
+        {urls[R.key] ? <a href={urls[R.key]} target="_blank" rel="noreferrer"><img src={urls[R.key]} alt={`${R.label} photo`} /></a> : <div className="rf-ev-missing">Not taken</div>}
+        <figcaption><span className="rf-code">{R.code}</span><b>{p.values[R.key] === '' ? '—' : nf(Number(p.values[R.key]))}</b>{p.edited.includes(R.key) && <i>edited</i>}</figcaption>
+      </figure>)}</div>
+      {p.stamp && (p.stamp.at || p.stamp.lat != null) && <small className="rf-ev-stamp">{[p.stamp.name, p.stamp.at && fmtAt(p.stamp.at), p.stamp.reference && 'Ref ' + p.stamp.reference, p.stamp.lat != null && `GPS ${p.stamp.lat}, ${p.stamp.lng}`].filter(Boolean).join(' · ')}</small>}
     </section>}
 
     <section className="rf-block rf-row">
