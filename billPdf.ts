@@ -488,8 +488,7 @@ const score = (b: BillFields) => (b.verified ? 4 : 0) + (b.total != null ? 2 : 0
  */
 export async function openBillPdf(file: File, onProgress?: (message: string) => void) {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  const worker = (await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')).default;
-  pdfjs.GlobalWorkerOptions.workerSrc = worker;
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdf/pdf.worker.min.mjs', document.baseURI).href;
   const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
   let ocr: Ocr | null = null;
 

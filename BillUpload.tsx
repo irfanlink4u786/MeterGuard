@@ -12,6 +12,11 @@ type BulkItem = { file: File; page?: number; pages?: number; site?: BillSite; ma
 type Account = { site_id: string; consumer_id: string | null; reference_no: string | null; ru?: string | null; disco?: string | null };
 
 /** One page of a merged PDF as its own PDF, so each site keeps only its own bill. */
+const SAVED_KEY = 'mg-bulk-saved';
+const fileKey = (f: File) => `${f.name}|${f.size}`;
+function savedKeys(): Set<string> { try { return new Set(JSON.parse(localStorage.getItem(SAVED_KEY) ?? '[]') as string[]); } catch { return new Set(); } }
+function rememberSaved(f: File) { try { const k = [...savedKeys(), fileKey(f)].slice(-5000); localStorage.setItem(SAVED_KEY, JSON.stringify(k)); } catch { /* storage full or blocked */ } }
+
 async function pagePdf(file: File, page: number): Promise<File> {
   const { PDFDocument } = await import('pdf-lib');
   const src = await PDFDocument.load(await file.arrayBuffer(), { ignoreEncryption: true });
@@ -123,14 +128,16 @@ export default function BillUpload({ client, region, sites, cycles, onSaved, upl
     const later = cycles.find(c => c.site_id === target.id && c.reading_date && new Date(c.reading_date) > readingAt && c.baseline_total != null && c.baseline_total < total!);
     if (later) throw Error(`A later bill (${monthLabel(later.billing_month)}) has a lower total register (${nf(later.baseline_total, 2)}). Check the reading.`);
     const path = `${target.id}/${f.month}-${crypto.randomUUID().slice(0, 8)}.pdf`;
-    const up = await client.storage.from('meter-bills').upload(path, pdf, { contentType: 'application/pdf', upsert: false });
+    let up = await client.storage.from('meter-bills').upload(path, pdf, { contentType: 'application/pdf', upsert: false }).catch(e => ({ error: e as Error }));
+    for (let n = 1; up.error && n < 4; n++) { await new Promise(r => setTimeout(r, 2000 * n)); up = await client.storage.from('meter-bills').upload(path, pdf, { contentType: 'application/pdf', upsert: true }).catch(e => ({ error: e as Error })); }
     if (up.error) throw Error('PDF upload failed: ' + up.error.message);
     const row = {
       site_id: target.id, billing_month: f.month + '-01', reading_date: readingAt.toISOString(), issuance_date: f.issue || null,
       baseline_total: total, baseline_peak: peak, baseline_offpeak: offPeak, multiplier: mf, last_billed_kwh: units,
       consumer_id: f.reference.trim() || null, bill_pdf_path: path, bill_pdf_page: 1,
     };
-    const res = await client.from('meter_billing_cycles').upsert(row, { onConflict: 'site_id,billing_month' });
+    let res = await client.from('meter_billing_cycles').upsert(row, { onConflict: 'site_id,billing_month' });
+    for (let n = 1; res.error && /fetch|network|timeout|gateway/i.test(res.error.message) && n < 4; n++) { await new Promise(r => setTimeout(r, 2000 * n)); res = await client.from('meter_billing_cycles').upsert(row, { onConflict: 'site_id,billing_month' }); }
     if (res.error) { await client.storage.from('meter-bills').remove([path]); throw Error(res.error.message); }
     // The bill's own 12-month history (units, MDI, bill, payment per month) for the Site Query page.
     if (hist?.length) {
@@ -199,8 +206,28 @@ export default function BillUpload({ client, region, sites, cycles, onSaved, upl
     }
     if (!files.length) { setNote({ kind: 'err', text: 'No PDF bills found in the selected files.' }); return; }
     const pdfs = files.filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
-    const queue: BulkItem[] = pdfs.map(f => ({ file: f, site: siteFromName(f.name), status: 'waiting', text: '' }));
-    setBulk(queue); setBulkRunning(true);
+    const done = savedKeys();
+    const recent = (siteId?: string) => cycles.find(c => c.site_id === siteId && c.bill_pdf_path && c.reading_date && Date.now() - Date.parse(c.reading_date) < 25 * 86400000);
+    const queue: BulkItem[] = pdfs.map(f => {
+      const site = siteFromName(f.name); const r = recent(site?.id);
+      if (done.has(fileKey(f))) return { file: f, site, status: 'saved', text: 'Saved earlier — skipped' } as BulkItem;
+      if (r) return { file: f, site, status: 'saved', text: `Already saved: ${monthLabel(r.billing_month)} bill read ${pkt(r.reading_date)} — skipped` } as BulkItem;
+      return { file: f, site, status: 'waiting', text: '' } as BulkItem;
+    });
+    setBulk(queue);
+    await processQueue(queue);
+  }
+
+  /** Puts failed bills back in the queue and reads them again. */
+  async function retryFailed() {
+    const queue = bulk;
+    for (const x of queue) if (x.status === 'error' || (x.status === 'review' && /upload failed|fetch|worker|network/i.test(x.text))) { x.status = 'waiting'; x.text = ''; x.bill = undefined; }
+    setBulk([...queue]);
+    await processQueue(queue);
+  }
+
+  async function processQueue(queue: BulkItem[]) {
+    setBulkRunning(true);
     let saved = 0;
     const show = () => setBulk([...queue]);
     // A bill is saved on its own only when its readings check out against the units printed on it.
@@ -211,6 +238,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved, upl
       const ok = bill.verified && !bill.estimated && !bill.note && bill.readingDate && bill.total != null;
       if (!ok) { item.status = 'review'; item.text = noteFor(bill).text; return; }
       item.status = 'saved'; item.text = await storeBill(item.site, pdf, fromBill(bill), bill.history); saved++;
+      if (!item.page) rememberSaved(item.file);
     };
     for (let i = 0; i < queue.length; i++) {
       const item = queue[i];
@@ -307,7 +335,8 @@ export default function BillUpload({ client, region, sites, cycles, onSaved, upl
       <label className={'btn mg-bill-bulk-btn' + (bulkRunning ? ' disabled' : '')}><UploadCloud size={16} /> {bulkRunning ? 'Reading bills…' : 'Choose bill PDFs or a .zip'}
         <input type="file" accept="application/pdf,.pdf,.zip,application/zip,application/x-zip-compressed" multiple hidden disabled={bulkRunning} onChange={e => { const fs = [...(e.target.files ?? [])]; e.target.value = ''; if (fs.length) runBulk(fs); }} /></label>
       {bulk.length > 0 && <>
-        <div className="mg-bill-bulk-stats"><span><b>{bulk.length}</b> bills</span><span className="ok"><b>{bulkCount('saved')}</b> saved</span><span className="warn"><b>{bulkCount('review')}</b> to review</span><span className="err"><b>{bulkCount('error')}</b> failed</span><span><b>{bulkCount('waiting') + bulkCount('reading')}</b> remaining</span></div>
+        <div className="mg-bill-bulk-stats"><span><b>{bulk.length}</b> bills</span><span className="ok"><b>{bulkCount('saved')}</b> saved</span><span className="warn"><b>{bulkCount('review')}</b> to review</span><span className="err"><b>{bulkCount('error')}</b> failed</span><span><b>{bulkCount('waiting') + bulkCount('reading')}</b> remaining</span>{!bulkRunning && bulk.some(x => x.status === 'error' || (x.status === 'review' && /upload failed|fetch|worker|network/i.test(x.text))) && <button type="button" className="photo-btn" onClick={() => void retryFailed()}>Retry failed</button>}</div>
+        {bulkRunning && <p className="mg-bill-bulk-hint">Keeps running while you use other tabs. Don't close or reload this page until it finishes.</p>}
         <div className="table-wrap"><table className="mg-bill-table"><thead><tr><th>File</th><th>Site</th><th>Status</th><th>Result</th><th /></tr></thead>
           <tbody>{bulk.map((x, i) => <tr key={i} className={'bulk-' + x.status}><td>{x.file.name}{x.page ? <small> · bill {x.page} of {x.pages}</small> : null}</td><td>{x.site?.site_code ?? '—'}{x.matchedBy ? <small>by {x.matchedBy}</small> : null}</td><td><span className={'mg-bill-tag ' + x.status}>{x.status === 'review' ? 'Review' : x.status === 'saved' ? 'Saved' : x.status === 'error' ? 'Failed' : x.status === 'reading' ? 'Reading' : 'Waiting'}</span></td><td className="mg-bill-result">{x.text}</td>
             <td>{(x.status === 'review' || x.status === 'error') && <button type="button" className="photo-btn" disabled={bulkRunning} onClick={() => { setReviewing(x); setUploadMode('single'); choose(x.file, x.bill ? { bill: x.bill, site: x.site, page: x.page } : undefined); document.querySelector('.mg-bill-upload')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}>Review</button>}</td></tr>)}</tbody></table></div>
