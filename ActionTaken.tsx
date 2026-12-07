@@ -109,7 +109,7 @@ export default function ActionTaken({ client, region }: { client: SupabaseClient
   const byType = ACTION_TYPES.map(t => { const x = rows.filter(r => r.action_type === t), v = x.filter(r => verified(r.surveillance_status)); return { t, n: x.length, v: v.length, s: v.reduce((a, r) => a + Math.max(0, Number(r.saving_kwh_month ?? 0)), 0) }; }).filter(x => x.n);
 
   return <section className="mg-reading-panel mg-actions">
-    <div className="mg-section-title"><ShieldCheck size={20} /> Action Taken &amp; Impact — {region}</div>
+    <div className="mg-section-title"><ShieldCheck size={20} /> Action Tracker &amp; Savings — {region}</div>
     <p className="hb-note">Upload what was done on a site (meter replaced, CP theft removed…). The site goes under surveillance: two field readings after the action measure the new consumption, and the next DISCO bills confirm it. Saving = average of the 3 bills before the action − consumption after it.</p>
     <div className="hb-kpis">
       <div className="hb-kpi info"><span>Actions logged</span><strong>{nf(rows.length)}</strong><em>{byType.map(b => `${b.t.split(' (')[0]} ${b.n}`).join(' · ') || 'none yet'}</em></div>
