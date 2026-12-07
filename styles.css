@@ -467,3 +467,21 @@ th{background:#f4f8f6;color:#46695c}
 .mg-wc-foot{font-size:12px;color:#f8eac0;opacity:.9}
 .mg-welcome-card{gap:8px}
 
+.mg-act-bulk{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin:14px 0 8px}
+.mg-act-step{display:flex;gap:10px;align-items:center;background:#f4faf7;border:1px solid #cfe0d8;border-radius:12px;padding:12px 14px}
+.mg-act-step>span{flex:none;width:28px;height:28px;border-radius:50%;background:#164d43;color:#fff;display:grid;place-items:center;font-weight:800}
+.mg-act-step>div{flex:1;display:flex;flex-direction:column;gap:2px}.mg-act-step small{color:#5b6f68;font-size:12px}
+.mg-act-step button,.mg-act-step label{display:inline-flex;gap:6px;align-items:center;border:1px solid #cfe0d8;border-radius:8px;padding:8px 12px;background:#fff;cursor:pointer;font:inherit;font-weight:700;white-space:nowrap}
+.mg-act-step .primary{background:#164d43;color:#fff;border-color:#164d43}
+.mg-act-one{margin:4px 0 12px}.mg-act-one summary{cursor:pointer;font-weight:700;color:#164d43;display:inline-flex;gap:6px;align-items:center}
+.mg-act-one .mg-act-add{display:flex;flex-wrap:nowrap;gap:6px;align-items:center;margin-top:8px;max-width:900px}
+.mg-actions .mg-act-add input,.mg-actions .mg-act-add select{width:auto!important;min-width:0;height:36px;padding:6px 9px;font-size:14px}
+.mg-actions .mg-act-add input.site{width:100px!important}.mg-actions .mg-act-add input.date{width:150px!important}
+.mg-actions .mg-act-add select{width:230px!important}.mg-actions .mg-act-add input.details{flex:1;width:auto!important}
+.mg-act-matrix-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:16px 0 8px}
+.mg-act-matrix-head h3{margin:0;color:#123f33;font-size:16px}
+.mg-act-matrix-head div{display:flex;gap:6px;flex-wrap:wrap}
+.mg-act-matrix-head button{border:1px solid #cfe0d8;background:#fff;border-radius:8px;padding:6px 11px;cursor:pointer;font:inherit;font-weight:600;display:inline-flex;gap:5px;align-items:center}
+.mg-act-matrix-head button.on{background:#164d43;color:#fff;border-color:#164d43}
+.mg-act-bar{display:inline-block;width:60px;height:7px;border-radius:4px;background:#e3ece8;margin-right:6px;vertical-align:middle;overflow:hidden}
+.mg-act-bar i{display:block;height:100%;background:#15803d}

@@ -29,6 +29,7 @@ export default function ActionTaken({ client, region }: { client: SupabaseClient
   const [filter, setFilter] = useState('All');
   const [form, setForm] = useState({ site: '', type: ACTION_TYPES[0] as string, date: new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10), details: '' });
   const [adding, setAdding] = useState(false);
+  const [group, setGroup] = useState<'days' | 'type' | 'month'>('days');
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -106,6 +107,24 @@ export default function ActionTaken({ client, region }: { client: SupabaseClient
   const shown = useMemo(() => rows.filter(r => filter === 'All' || r.surveillance_status === filter || r.action_type === filter), [rows, filter]);
   const ver = rows.filter(r => verified(r.surveillance_status));
   const saving = ver.reduce((a, r) => a + Math.max(0, Number(r.saving_kwh_month ?? 0)), 0);
+  // Evaluation progress matrix: verified sites only count toward before / after / saving.
+  const matrix = useMemo(() => {
+    const today = Date.parse(new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10));
+    const bucket = (r: Impact) => {
+      if (group === 'type') return r.action_type;
+      if (group === 'month') return new Date(r.action_date + 'T00:00:00Z').toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+      const d = Math.floor((today - Date.parse(r.action_date)) / 864e5);
+      return d <= 7 ? '0–7 days' : d <= 15 ? '8–15 days' : d <= 30 ? '16–30 days' : d <= 60 ? '31–60 days' : 'Over 60 days';
+    };
+    const order = group === 'days' ? ['0–7 days', '8–15 days', '16–30 days', '31–60 days', 'Over 60 days'] : group === 'type' ? [...ACTION_TYPES] : [...new Set(rows.map(r => r.action_date.slice(0, 7)))].sort().reverse().map(m => new Date(m + '-01T00:00:00Z').toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' }));
+    const make = (key: string, list: Impact[]) => {
+      const v = list.filter(r => verified(r.surveillance_status));
+      const by: Record<string, number> = {}; for (const r of list) by[r.surveillance_status] = (by[r.surveillance_status] ?? 0) + 1;
+      return { key, n: list.length, v: v.length, by, pre: v.reduce((a, r) => a + Number(r.pre_avg_kwh ?? 0), 0), after: v.reduce((a, r) => a + Number(r.after_kwh_month ?? 0), 0), save: v.reduce((a, r) => a + Math.max(0, Number(r.saving_kwh_month ?? 0)), 0) };
+    };
+    const out = order.map(k => make(k, rows.filter(r => bucket(r) === k))).filter(g => g.n || group === 'days');
+    return rows.length ? [...out, make('Total', rows)] : out;
+  }, [rows, group]);
   const byType = ACTION_TYPES.map(t => { const x = rows.filter(r => r.action_type === t), v = x.filter(r => verified(r.surveillance_status)); return { t, n: x.length, v: v.length, s: v.reduce((a, r) => a + Math.max(0, Number(r.saving_kwh_month ?? 0)), 0) }; }).filter(x => x.n);
 
   return <section className="mg-reading-panel mg-actions">
@@ -118,21 +137,31 @@ export default function ActionTaken({ client, region }: { client: SupabaseClient
       <div className="hb-kpi ok"><span>Saving verified</span><strong>{nf(saving)} kWh</strong><em>per month, on verified sites</em></div>
     </div>
     {byType.length > 0 && <div className="mg-act-types">{byType.map(b => <button type="button" key={b.t} className={filter === b.t ? 'on' : ''} onClick={() => setFilter(filter === b.t ? 'All' : b.t)}><b>{b.t}</b><span>{b.n} sites · {b.v} verified</span><strong>{nf(b.s)} kWh/month saved</strong></button>)}</div>}
-    <div className="mg-act-tools">
+    <div className="mg-act-bulk">
+      <div className="mg-act-step"><span>1</span><div><b>Download the template</b><small>Site ID · Action Type (drop-down) · Action Date · Details · Reference / Vendor</small></div><button type="button" onClick={() => void template()}><FileDown size={15} /> Template</button></div>
+      <div className="mg-act-step"><span>2</span><div><b>Fill one row per site</b><small>Any number of sites in one file. A site can have more than one action on different dates.</small></div></div>
+      <div className="mg-act-step"><span>3</span><div><b>Import the file</b><small>Rows are checked; errors are listed and the good rows are saved.</small></div><label className="primary"><Upload size={15} /> Import actions<input type="file" accept=".xlsx,.csv" hidden onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importFile(f); }} /></label></div>
+    </div>
+    <details className="mg-act-one">
+      <summary><Plus size={14} /> Add a single site</summary>
       <div className="mg-act-add">
-        <input placeholder="Site ID" value={form.site} onChange={e => setForm({ ...form, site: e.target.value })} />
-        <select value={form.type} onChange={e => setForm({ ...form, type: e.target.value })}>{ACTION_TYPES.map(t => <option key={t}>{t}</option>)}</select>
-        <input type="date" value={form.date} max={new Date().toISOString().slice(0, 10)} onChange={e => setForm({ ...form, date: e.target.value })} />
-        <input placeholder="Details (optional)" value={form.details} onChange={e => setForm({ ...form, details: e.target.value })} />
+        <input className="site" placeholder="Site ID" value={form.site} onChange={e => setForm({ ...form, site: e.target.value })} />
+        <select value={form.type} onChange={e => setForm({ ...form, type: e.target.value })}>{ACTION_TYPES.map(x => <option key={x}>{x}</option>)}</select>
+        <input className="date" type="date" value={form.date} max={new Date().toISOString().slice(0, 10)} onChange={e => setForm({ ...form, date: e.target.value })} />
+        <input className="details" placeholder="Details (optional)" value={form.details} onChange={e => setForm({ ...form, details: e.target.value })} />
         <button type="button" className="primary" disabled={adding} onClick={() => void addOne()}><Plus size={15} /> Add</button>
       </div>
-      <div className="mg-act-files">
-        <button type="button" onClick={() => void template()}><FileDown size={15} /> Template</button>
-        <label className="primary"><Upload size={15} /> Upload actions<input type="file" accept=".xlsx,.csv" hidden onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importFile(f); }} /></label>
-        <button type="button" disabled={!shown.length} onClick={() => void exportXlsx()}><Download size={15} /> Export</button>
-      </div>
-    </div>
+    </details>
     {note && <div className={'mg-bill-note ' + note.kind}>{note.text}<button type="button" onClick={() => setNote(null)}>×</button></div>}
+    <div className="mg-act-matrix-head"><h3>Evaluation progress after action date</h3>
+      <div>{(['days', 'type', 'month'] as const).map(g => <button key={g} type="button" className={group === g ? 'on' : ''} onClick={() => setGroup(g)}>{g === 'days' ? 'Days since action' : g === 'type' ? 'Action type' : 'Action month'}</button>)}
+        <button type="button" disabled={!shown.length} onClick={() => void exportXlsx()}><Download size={14} /> Export</button></div></div>
+    <div className="hb-table mg-act-matrix"><table><thead><tr><th>{group === 'days' ? 'Days since action' : group === 'type' ? 'Action type' : 'Action month'}</th><th>Sites</th>{STATUS.map(s => <th key={s}>{s}</th>)}<th>% verified</th><th>Before kWh/month</th><th>After kWh/month</th><th>Saving kWh/month</th></tr></thead>
+      <tbody>{matrix.map(g => <tr key={g.key} className={g.key === 'Total' ? 'mg-overall-total' : ''}><td><b>{g.key}</b></td><td>{nf(g.n)}</td>
+        {STATUS.map(s => <td key={s} className={g.by[s] ? (verified(s) ? 'ok' : 'bad') : ''}>{g.by[s] ? nf(g.by[s]) : '·'}</td>)}
+        <td><span className="mg-act-bar"><i style={{ width: (g.n ? g.v / g.n * 100 : 0) + '%' }} /></span>{g.n ? Math.round(g.v / g.n * 100) : 0}%</td>
+        <td>{nf(g.pre)}</td><td>{nf(g.after)}</td><td className={g.save > 0 ? 'ok' : ''}><b>{nf(g.save)}</b></td></tr>)}
+        {!rows.length && <tr><td colSpan={STATUS.length + 6} className="hb-empty">The matrix fills in as actions are imported and visited.</td></tr>}</tbody></table></div>
     <div className="hb-subtabs">{['All', ...STATUS].map(s => <button key={s} type="button" className={filter === s ? 'on' : ''} onClick={() => setFilter(s)}>{s}<b>{s === 'All' ? rows.length : rows.filter(r => r.surveillance_status === s).length}</b></button>)}</div>
     <div className="hb-table"><table><thead><tr><th>Site</th><th>Grid</th><th>Team Lead</th><th>Action</th><th>Action date</th><th>Before</th><th>1st visit</th><th>2nd visit</th><th>After</th><th>Saving / month</th><th>Status</th></tr></thead>
       <tbody>{busy ? <tr><td colSpan={11} className="hb-empty">Loading…</td></tr> : shown.map(r => {
