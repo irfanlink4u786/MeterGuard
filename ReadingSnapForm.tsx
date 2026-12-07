@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { Camera, Pencil, Check, AlertTriangle, Loader2, MapPin, RotateCcw, Image as ImageIcon } from 'lucide-react';
+import { Camera, Pencil, AlertTriangle, Loader2, MapPin, RotateCcw, Image as ImageIcon } from 'lucide-react';
 import { scanMeterPhoto, codeRegister, type Register } from './meterPhoto';
 import { withPrior, type Prior, type ScanResult } from './MeterPhotoScan';
 
@@ -15,12 +15,13 @@ const REG: { key: Register; code: 4 | 5 | 6; label: string; tone: string }[] = [
 const nf = (v: number, d = 2) => v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 const fmtAt = (local: string) => { const d = new Date(local + ':00+05:00'); return isNaN(+d) ? local : d.toLocaleString('en-GB', { timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: true }); };
 
-type Slot = { busy?: boolean; lcd?: string | null; read?: string; note?: string; warn?: boolean };
+type Slot = { busy?: boolean; lcd?: string | null; read?: string; note?: string; warn?: boolean; auto?: string };
 
 export default function ReadingSnapForm(p: {
   client: SupabaseClient; sites: Site[]; region: string;
   selected: string; setSelected: (v: string) => void; search: string; setSearch: (v: string) => void;
   prior: (siteId: string) => Prior; last: { total: number | null; at: string } | null;
+  bill: { at: string; total: number; mf: number; month: string; billed: number | null } | null; visits: { at: string; total: number }[];
   values: Record<Register, string>; setValue: (r: Register, v: string) => void;
   photos: Record<Register, File | null>; setPhoto: (r: Register, f: File | null) => void;
   date: string; setDate: (v: string) => void; stamp: Stamp | null; setStamp: (s: Stamp | null) => void;
@@ -29,11 +30,16 @@ export default function ReadingSnapForm(p: {
   notes: string; setNotes: (v: string) => void; officer: string; onChangeOfficer: () => void; busy: boolean;
 }) {
   const [slots, setSlots] = useState<Partial<Record<Register, Slot>>>({});
-  const [editing, setEditing] = useState<Register | null>(null);
   const [siteNote, setSiteNote] = useState('');
   const site = p.sites.find(s => s.id === p.selected);
   const urls = useMemo(() => Object.fromEntries((['total', 'peak', 'off_peak'] as Register[]).map(r => [r, p.photos[r] ? URL.createObjectURL(p.photos[r]!) : ''])) as Record<Register, string>, [p.photos.total, p.photos.peak, p.photos.off_peak]);
   useEffect(() => () => { Object.values(urls).forEach(u => u && URL.revokeObjectURL(u)); }, [urls]);
+  const [history, setHistory] = useState<{ month: string; kwh: number }[]>([]);
+  useEffect(() => {
+    setHistory([]); if (!p.selected) return;
+    void p.client.from('meter_bill_history_lines').select('month,kwh').eq('site_id', p.selected).order('month', { ascending: false }).limit(3)
+      .then(({ data }) => setHistory(((data ?? []) as { month: string; kwh: number | null }[]).filter(h => h.kwh != null).map(h => ({ month: h.month, kwh: Number(h.kwh) })).reverse()));
+  }, [p.selected, p.client]);
   const put = (r: Register, s: Slot) => setSlots(x => ({ ...x, [r]: { ...x[r], ...s } }));
 
   async function siteFromRef(ref?: string) {
@@ -65,14 +71,12 @@ export default function ReadingSnapForm(p: {
       const mismatch = other && other !== r;
       p.setValue(r, w.v == null ? '' : String(w.v));
       put(r, {
-        busy: false, lcd: s.lcd ?? s.thumb, read: s.digits, warn: w.v == null || !!mismatch,
+        auto: w.v == null ? '' : String(w.v), busy: false, lcd: s.lcd ?? s.thumb, read: s.digits, warn: w.v == null || !!mismatch,
         note: mismatch ? `Display shows code ${s.code} — this may be the ${REG.find(x => x.key === other)!.label} photo`
-          : w.v == null ? 'Could not read the display clearly — tap Edit and type it' : w.completed ? 'Read — check against the photo' : 'Read from the photo',
+          : w.v == null ? 'Could not read the display — type the reading from the photo' : w.completed ? 'Read — check it against the photo' : 'Read from the photo — correct it if wrong',
       });
-      if (w.v == null) setEditing(r);
     } catch (e) {
-      put(r, { busy: false, warn: true, note: (e instanceof Error ? e.message : 'Could not read the photo') + ' — tap Edit and type it' });
-      setEditing(r);
+      put(r, { busy: false, warn: true, auto: '', note: (e instanceof Error ? e.message : 'Could not read the photo') + ' — type the reading from the photo' });
     }
   }
 
@@ -106,7 +110,7 @@ export default function ReadingSnapForm(p: {
 
     <section className="rf-snaps">
       {REG.map(R => {
-        const s = slots[R.key] ?? {}; const has = !!p.photos[R.key]; const isEdit = editing === R.key; const wasEdited = p.edited.includes(R.key);
+        const s = slots[R.key] ?? {}; const has = !!p.photos[R.key]; const wasEdited = p.edited.includes(R.key);
         return <div key={R.key} className={'rf-snap rf-' + R.tone + (has ? ' has' : '')}>
           <div className="rf-snap-head"><span className="rf-code">{R.code}</span><b>{R.label}</b>
             {wasEdited && <span className="rf-tag">Edited</span>}
@@ -118,11 +122,9 @@ export default function ReadingSnapForm(p: {
           {(s.lcd || urls[R.key]) && <img src={s.lcd || urls[R.key]} alt={`${R.label} display`} className="rf-lcd" />}
           {s.busy && <small className="rf-note"><Loader2 size={13} className="spin" /> Reading the meter…</small>}
           {(has || s.busy) && <div className="rf-value">
-            {isEdit
-              ? <input autoFocus type="number" step="0.01" inputMode="decimal" value={p.values[R.key]} placeholder="kWh as on the display"
-                  onChange={e => { p.setValue(R.key, e.target.value); put(R.key, { note: 'Entered by hand — saved as edited', warn: false }); if (!p.edited.includes(R.key)) p.setEdited([...p.edited, R.key]); }} />
-              : <strong>{s.busy ? '…' : p.values[R.key] === '' ? '—' : nf(Number(p.values[R.key]))}<small> kWh</small></strong>}
-            <button type="button" className="rf-edit" onClick={() => setEditing(isEdit ? null : R.key)}>{isEdit ? <><Check size={15} /> Done</> : <><Pencil size={14} /> Edit</>}</button>
+            <input type="number" step="0.01" inputMode="decimal" value={p.values[R.key]} placeholder={s.busy ? 'Reading…' : 'Type kWh from the display'} disabled={s.busy}
+              onChange={e => { const v = e.target.value; p.setValue(R.key, v); const changed = v !== (s.auto ?? ''); p.setEdited(changed ? [...new Set([...p.edited, R.key])] : p.edited.filter(x => x !== R.key)); put(R.key, { warn: false, note: changed ? 'Corrected by hand — saved as edited' : 'Read from the photo — correct it if wrong' }); }} />
+            <span className="rf-unit">kWh</span><Pencil size={15} className="rf-pen" />
           </div>}
           {s.note && !s.busy && <small className={'rf-note' + (s.warn ? ' warn' : '')}>{s.warn && <AlertTriangle size={13} />}{s.note}</small>}
         </div>;
@@ -131,9 +133,10 @@ export default function ReadingSnapForm(p: {
 
     {(t != null || pk != null) && <section className="rf-result">
       <span className={sumOk == null ? '' : sumOk ? 'ok' : 'bad'}>{sumOk == null ? 'Total = Peak + Off-peak' : sumOk ? '✓ Total = Peak + Off-peak' : `✗ Peak + Off-peak = ${nf((pk ?? 0) + (op ?? 0))}`}</span>
-      {since && <span className={critDay != null && since.perDay > critDay * 1.1 ? 'bad' : 'ok'}>{nf(since.units, 0)} kWh in {nf(since.days, 1)} days · <b>{nf(since.perDay, 1)} kWh/day</b>{critDay != null ? ` vs ${nf(critDay, 1)}` : ''}</span>}
-      {since && since.units < 0 && <span className="bad">Reading is lower than the last one — retake the Total photo</span>}
+      {since && since.units < 0 && <span className="bad">Total is lower than the last reading — check the Total photo</span>}
     </section>}
+
+    {site && <BillingKpis bill={p.bill} visits={p.visits} current={t != null ? { at: new Date(p.date + ':00+05:00').toISOString(), total: t } : null} critDay={critDay} history={history} />}
 
     {REG.some(R => p.photos[R.key]) && <section className="rf-evidence">
       <span className="rf-lbl">Evidence {REG.filter(R => p.photos[R.key]).length}/3</span>
@@ -163,4 +166,49 @@ export default function ReadingSnapForm(p: {
       <textarea rows={2} placeholder="Remarks (optional)" value={p.notes} onChange={e => p.setNotes(e.target.value)} />
     </section>
   </>;
+}
+
+const dt = (iso: string) => new Date(iso).toLocaleString('en-GB', { timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: true });
+const mon = (m: string) => new Date(m.slice(0, 7) + '-01T00:00:00Z').toLocaleDateString('en-GB', { month: 'short', year: '2-digit', timeZone: 'UTC' });
+
+/** Bill reading (R0) → 1st visit → 2nd visit, units since the bill, time elapsed and the 30-day forecast, with the last 3 billed months. */
+function BillingKpis({ bill, visits, current, critDay, history }: {
+  bill: { at: string; total: number; mf: number; month: string; billed: number | null } | null; visits: { at: string; total: number }[];
+  current: { at: string; total: number } | null; critDay: number | null; history: { month: string; kwh: number }[];
+}) {
+  const after = bill ? visits.filter(v => Date.parse(v.at) > Date.parse(bill.at)) : visits;
+  const v1 = after[0] ?? current ?? null;
+  const v2 = after[0] ? (current ?? after[1] ?? null) : null;
+  const latest = v2 ?? v1;
+  const mf = bill?.mf || 1;
+  const units = bill && latest ? (latest.total - bill.total) * mf : null;
+  const hours = bill && latest ? (Date.parse(latest.at) - Date.parse(bill.at)) / 3600000 : null;
+  const forecast = units != null && hours && hours > 0 && units >= 0 ? units / hours * 720 : null;
+  const avg3 = history.length ? history.reduce((a, h) => a + h.kwh, 0) / history.length : null;
+  const change = forecast != null && avg3 ? (forecast - avg3) / avg3 * 100 : null;
+  const crit = critDay != null ? critDay * 30 : null;
+  const k = (v: number | null | undefined, d = 0) => v == null ? '—' : nf(v, d);
+  const cards = [
+    { t: 'Last bill reading', v: bill ? k(bill.total, 0) : '—', s: bill ? dt(bill.at) : 'No bill on file', c: 'k1' },
+    { t: '1st visit total', v: v1 ? k(v1.total, 2) : '—', s: v1 ? dt(v1.at) + (v1 === current ? ' · this visit' : '') : 'Pending', c: 'k2' },
+    { t: 'Units consumed', v: k(units), s: 'kWh since bill' + (mf !== 1 ? ` · MF ${mf}` : ''), c: 'k3' },
+    { t: 'Time elapsed', v: hours != null ? `${k(hours / 24, 1)} d` : '—', s: hours != null ? `${k(hours, 0)} hours` : '', c: 'k4' },
+    { t: '2nd visit total', v: v2 ? k(v2.total, 2) : '—', s: v2 ? dt(v2.at) + (v2 === current ? ' · this visit' : '') : 'Pending', c: 'k5' },
+    { t: 'Forecast bill', v: forecast != null ? k(forecast) : '—', s: forecast != null ? 'kWh / 30 days' + (crit ? ` · criterion ${k(crit)}` : '') : 'Needs bill + visit', c: 'k6' + (forecast != null && crit != null && forecast > crit * 1.1 ? ' hot' : '') },
+  ];
+  const bars = [...history.map(h => ({ l: mon(h.month), v: h.kwh, f: false })), ...(forecast != null ? [{ l: 'Forecast', v: forecast, f: true }] : [])];
+  const max = Math.max(1, ...bars.map(b => b.v), crit ?? 0);
+  return <section className="rf-kpi-wrap">
+    <span className="rf-lbl">Billing forecast</span>
+    <div className="rf-kpis">{cards.map(c => <div key={c.t} className={'rf-kpi ' + c.c}><i>{c.t}</i><b>{c.v}</b><small>{c.s}</small></div>)}</div>
+    {bars.length > 0 && <div className="rf-chart">
+      <div className="rf-chart-head"><b>Last 3 months vs forecast</b>{change != null && <span className={change > 10 ? 'bad' : 'ok'}>{change >= 0 ? '+' : ''}{nf(change, 0)}% vs 3-month avg</span>}</div>
+      <div className="rf-bars">{bars.map(b => <div key={b.l} className={'rf-bar' + (b.f ? ' f' : '')}>
+        <span className="rf-bar-v">{nf(b.v, 0)}</span>
+        <div className="rf-bar-col"><div style={{ height: `${Math.max(4, b.v / max * 100)}%` }} /></div>
+        <span className="rf-bar-l">{b.l}</span></div>)}
+        {crit != null && <div className="rf-crit" style={{ bottom: `calc(22px + ${crit / max} * (100% - 44px))` }}><span>Criterion {nf(crit, 0)}</span></div>}
+      </div>
+    </div>}
+  </section>;
 }
