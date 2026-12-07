@@ -59,7 +59,7 @@ export default function Overall({ client, regions, onBack, onOpen }: { client: S
     {regions.map(r => <Loader key={r.key} client={client} region={r.key} onData={onData} />)}
     <header className="mg-overall-head">
       <button type="button" onClick={onBack}><ArrowLeft size={16} /> Sub-regions</button>
-      <div><small>ZONG 5G · METER GUARD</small><h1>Overall · Central Region</h1><p>Latest bills of every sub-region{months.length ? ` (${months.map(monthLabel).join(' / ')})` : ''} against criteria +10%.{loading > 0 ? ` Loading ${loading} sub-region${loading > 1 ? 's' : ''}…` : ''}</p></div>
+      <div><small>ZONG 5G · METER GUARD</small><h1>Central Overview</h1><p>Latest bills of every sub-region{months.length ? ` (${months.map(monthLabel).join(' / ')})` : ''} against criteria +10%.{loading > 0 ? ` Loading ${loading} sub-region${loading > 1 ? 's' : ''}…` : ''}</p></div>
     </header>
     <div className="hb">
       <div className="hb-kpis">
