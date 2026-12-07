@@ -485,3 +485,5 @@ th{background:#f4f8f6;color:#46695c}
 .mg-act-matrix-head button.on{background:#164d43;color:#fff;border-color:#164d43}
 .mg-act-bar{display:inline-block;width:60px;height:7px;border-radius:4px;background:#e3ece8;margin-right:6px;vertical-align:middle;overflow:hidden}
 .mg-act-bar i{display:block;height:100%;background:#15803d}
+.mg-nav-group{margin:14px 0 4px 14px;font-size:10.5px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:#f3c64f;opacity:.85}
+.mg-nav-group:first-of-type{margin-top:6px}
