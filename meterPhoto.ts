@@ -53,7 +53,7 @@ export function parseStamp(raw: string): Stamp {
     const d = L.match(/([0-3]?\d)\s*[-/.]\s*([01]?\d)\s*[-/.]\s*(20\d\d)/);
     if (d && !st.at) {
       const after = L.slice((d.index ?? 0) + d[0].length);
-      const tm = fixDigits(after).match(/^\s*([0-2]?\d)\s*[:.;°'\"·,]\s*([0-5]\d)(?:\s*[:.]\s*[0-5]\d)?\s*(AM|PM|A\.M|P\.M)?/i);
+      const tm = fixDigits(after).match(/^\s*([0-2]?\d)\s*[:.;°'\"·,\s]\s*([0-5]\d)(?:\s*[:.]\s*[0-5]\d)?\s*(AM|PM|A\.M|P\.M)?/i);
       const day = +d[1], mon = +d[2];
       if (day >= 1 && day <= 31 && mon >= 1 && mon <= 12) {
         let hh = tm ? +tm[1] : NaN; const mm = tm ? tm[2] : '';
@@ -114,7 +114,25 @@ function stampCanvases(src: HTMLCanvasElement): HTMLCanvasElement[] {
   return out;
 }
 
-async function readStamp(src: HTMLCanvasElement, onProgress?: (t: string) => void): Promise<Stamp> {
+/** Whole-page version for bills: every blue-printed line on the page is read in one pass. */
+export async function readStampAnywhere(src: HTMLCanvasElement, onProgress?: (t: string) => void): Promise<Stamp> {
+  const W = src.width, H = src.height;
+  const px = src.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, W, H).data;
+  const out = document.createElement('canvas'); out.width = W; out.height = H;
+  const oc = out.getContext('2d')!; const img = oc.createImageData(W, H);
+  for (let i = 0, p = 0; i < W * H; i++, p += 4) {
+    const r = px[p], g = px[p + 1], b = px[p + 2]; const v = b > r + 35 && b > g + 25 && b > 80 ? 0 : 255;
+    img.data[p] = img.data[p + 1] = img.data[p + 2] = v; img.data[p + 3] = 255;
+  }
+  oc.putImageData(img, 0, 0);
+  const w = await ocr(onProgress);
+  const { PSM } = await import('tesseract.js');
+  await w.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
+  try { const { data } = await w.recognize(out); return parseStamp(data.text); }
+  finally { await w.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK }); }
+}
+
+export async function readStamp(src: HTMLCanvasElement, onProgress?: (t: string) => void): Promise<Stamp> {
   const w = await ocr(onProgress);
   const found: Stamp[] = [];
   for (const c of stampCanvases(src)) {

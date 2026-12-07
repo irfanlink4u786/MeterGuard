@@ -111,7 +111,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       const path = `${r.site.id}/${month}-${crypto.randomUUID().slice(0, 8)}.pdf`;
       const up = await client.storage.from('meter-bills').upload(path, file, { contentType: 'application/pdf', upsert: false });
       if (up.error) throw Error('PDF upload failed: ' + up.error.message);
-      const readingAt = new Date(`${bill.readingDate}T12:00:00+05:00`).toISOString();
+      const readingAt = new Date(`${bill.readingDate}T${bill.readingTime ?? '12:00'}:00+05:00`).toISOString();
       const res = await client.from('meter_billing_cycles').upsert({
         site_id: r.site.id, billing_month: month + '-01', reading_date: readingAt, issuance_date: bill.issueDate || null,
         baseline_total: bill.total, baseline_peak: bill.peak, baseline_offpeak: bill.offPeak, multiplier: bill.mf ?? 1, last_billed_kwh: bill.units,

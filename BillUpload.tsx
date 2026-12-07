@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { FileText, UploadCloud, X } from 'lucide-react';
-import { readBillPdf, openBillPdf, accountKey, type BillFields, type HistoryLine } from './billPdf';
+import { readBillPdf, openBillPdf, accountKey, billPhotoTime, type BillFields, type HistoryLine } from './billPdf';
 import { unzipSync } from 'fflate';
 import BillsDue from './BillsDue';
 import VisitPlan from './VisitPlan';
@@ -43,7 +43,7 @@ const numOrNull = (s: string) => s.trim() === '' ? null : Number(s.replace(/,/g,
 export function fromBill(f: BillFields): Form {
   const month = f.billMonth ?? (f.readingDate ? f.readingDate.slice(0, 7) : '');
   return {
-    month, date: f.readingDate ?? '', time: '12:00',
+    month, date: f.readingDate ?? '', time: f.readingTime ?? '12:00',
     total: f.total != null ? String(f.total) : '', peak: f.peak != null ? String(f.peak) : '', offPeak: f.offPeak != null ? String(f.offPeak) : '',
     mf: f.mf != null ? String(f.mf) : '1', units: f.units != null ? String(f.units) : '', reference: f.reference ?? '', consumer: f.consumerId ?? '', issue: f.issueDate ?? '',
   };
@@ -88,6 +88,29 @@ export default function BillUpload({ client, region, sites, cycles, onSaved, upl
   const matches = useMemo(() => sites.filter(s => s.site_code.includes(search.trim())).slice(0, 50), [sites, search]);
   const siteById = useMemo(() => new Map(sites.map(s => [s.id, s])), [sites]);
   const siteCycles = useMemo(() => cycles.filter(c => c.site_id === siteId), [cycles, siteId]);
+  const [timeFix, setTimeFix] = useState<{ running: boolean; done: number; total: number; changed: number } | null>(null);
+  /** Saved bills still at the 12:00 default: read the meter photo stamp on each PDF and store its real date and time. */
+  async function fixReadingTimes() {
+    const ids = new Set(sites.map(x => x.id));
+    const todo = cycles.filter(c => ids.has(c.site_id) && c.bill_pdf_path && c.reading_date && new Date(c.reading_date).getUTCHours() === 7 && new Date(c.reading_date).getUTCMinutes() === 0);
+    const st = { running: true, done: 0, total: todo.length, changed: 0 }; setTimeFix({ ...st });
+    for (const c of todo) {
+      try {
+        const { data } = await client.storage.from('meter-bills').download(c.bill_pdf_path!);
+        const at = data ? await billPhotoTime(data) : null;
+        if (at) {
+          const diff = (Date.parse(at.slice(0, 10)) - Date.parse(new Date(Date.parse(c.reading_date!) + 5 * 3600e3).toISOString().slice(0, 10))) / 864e5;
+          if (diff >= -3 && diff <= 7) {
+            const { error } = await client.from('meter_billing_cycles').update({ reading_date: new Date(at + ':00+05:00').toISOString() }).eq('id', c.id);
+            if (!error) st.changed++;
+          }
+        }
+      } catch { /* skip this bill */ }
+      st.done++; setTimeFix({ ...st });
+    }
+    st.running = false; setTimeFix({ ...st });
+    if (st.changed) onSaved();
+  }
   const bulkCount = (st: BulkItem['status']) => bulk.filter(x => x.status === st).length;
   const listed = useMemo(() => cycles.filter(c => (siteById.get(c.site_id)?.site_code ?? '').includes(listQuery.trim())), [cycles, siteById, listQuery]);
 
@@ -314,7 +337,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved, upl
           <div className="mg-bill-fields">
             <label>Bill month *<input type="month" required value={form.month} onChange={set('month')} /></label>
             <label>Meter reading date *<input type="date" required value={form.date} onChange={set('date')} /></label>
-            <label>Reading time (PKT)<input type="time" value={form.time} onChange={set('time')} /><small>Bills show the date only; 12:00 is used unless you know the time.</small></label>
+            <label>Reading time (PKT)<input type="time" value={form.time} onChange={set('time')} /><small>Taken from the meter photo stamp on the bill when present; otherwise 12:00.</small></label>
             <label className="wide">Total register — present reading (kWh) *<input inputMode="decimal" value={form.total} onChange={set('total')} placeholder="e.g. 48215" /></label>
             <label>Peak present reading<input inputMode="decimal" value={form.peak} onChange={set('peak')} placeholder="time-of-use meters" /></label>
             <label>Off-peak present reading<input inputMode="decimal" value={form.offPeak} onChange={set('offPeak')} placeholder="time-of-use meters" /></label>
@@ -331,6 +354,10 @@ export default function BillUpload({ client, region, sites, cycles, onSaved, upl
       </>}
 
       {uploadMode === 'bulk' && <>
+      <div className="mg-timefix"><div><b>Meter reading time from bill photos</b><small>Saved bills show 12:00 by default. This reads the meter reader's photo stamp on each saved bill and stores the real date and time.</small></div>
+        {timeFix?.running ? <span>Updating {timeFix.done}/{timeFix.total}… ({timeFix.changed} updated)</span>
+          : <button type="button" className="photo-btn" onClick={() => void fixReadingTimes()}>{timeFix ? `Done — ${timeFix.changed} of ${timeFix.total} updated · Run again` : 'Update reading times'}</button>}
+      </div>
       <p>Choose the bill PDFs for {region}, a <b>.zip</b> of them, or a <b>merged PDF</b> with one bill on each page (e.g. LESCO's merged bills). Each bill is matched to its site by the <b>consumer ID or reference number</b> printed on it, or by the site ID in the file name. A bill not yet linked waits for review: pick its site once and the app remembers it for every later month. A bill is saved automatically only when its reading date is found and present − previous × MF matches the units printed on it; every other bill stays below for you to review. Scanned bills take about 7–10 seconds each, so keep this page open.</p>
       <label className={'btn mg-bill-bulk-btn' + (bulkRunning ? ' disabled' : '')}><UploadCloud size={16} /> {bulkRunning ? 'Reading bills…' : 'Choose bill PDFs or a .zip'}
         <input type="file" accept="application/pdf,.pdf,.zip,application/zip,application/x-zip-compressed" multiple hidden disabled={bulkRunning} onChange={e => { const fs = [...(e.target.files ?? [])]; e.target.value = ''; if (fs.length) runBulk(fs); }} /></label>

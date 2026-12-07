@@ -5,6 +5,8 @@
 
 export type BillFields = {
   readingDate: string | null;   // yyyy-mm-dd
+  readingTime?: string | null;  // HH:MM from the meter reader's photo stamp on the bill
+  printedReadingDate?: string | null; // the date printed on the bill, when the photo stamp gives a different day
   issueDate: string | null;     // yyyy-mm-dd
   billMonth: string | null;     // yyyy-mm
   total: number | null;         // present total register
@@ -555,13 +557,36 @@ export async function openBillPdf(file: File, onProgress?: (message: string) => 
     out.found = [...new Set([...(best.found ?? []), ...(other.found ?? [])])];
     return out;
   }
-  async function read(items: Item[], page: number): Promise<Read> {
+  async function readText(items: Item[], page: number): Promise<Read> {
     const direct: Read = { ...parseBillItems(items), ocr: false };
     if (!direct.hasText) return ocrPage(page);
     if (complete(direct)) return direct;
     onProgress?.('Bill layout not recognised from its text — scanning the page…');
     try { return merge(direct, await ocrPage(page)); } catch { return direct; }
   }
+  /**
+   * The meter reader's photo printed on the bill carries a stamp such as "ZUBAIR 30-11-2026 14:51 <ref>".
+   * That is when the meter was actually read, so its date and time replace the printed reading date
+   * (kept as printedReadingDate) when the two are within a week of each other.
+   */
+  async function withPhotoTime(r: Read, page: number): Promise<Read> {
+    if (!r.readingDate) return r;
+    try {
+      onProgress?.('Reading the meter photo time on the bill…');
+      const pg = await doc.getPage(page);
+      const vp = pg.getViewport({ scale: 3 });
+      const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+      const cx = c.getContext('2d', { willReadFrequently: true })!; cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height);
+      await pg.render({ canvasContext: cx, viewport: vp }).promise;
+      const { readStampAnywhere } = await import('./meterPhoto');
+      const st = await readStampAnywhere(c);
+      if (!st.at) return r;
+      const day = st.at.slice(0, 10), diff = (Date.parse(day) - Date.parse(r.readingDate)) / 864e5;
+      if (diff < -3 || diff > 7) return r;
+      return { ...r, printedReadingDate: day !== r.readingDate ? r.readingDate : null, readingDate: day, readingTime: st.at.slice(11, 16), found: [...r.found, 'meter photo time'] };
+    } catch { return r; }
+  }
+  async function read(items: Item[], page: number): Promise<Read> { return withPhotoTime(await readText(items, page), page); }
 
   return {
     pages: doc.numPages,
@@ -585,3 +610,18 @@ export async function readBillPdf(file: File, onProgress?: (message: string) => 
 
 /** Account numbers as stored: digits only. */
 export const accountKey = (s: string | null | undefined) => (s ?? '').replace(/\D/g, '');
+
+/** The meter reader's photo time on a saved bill (yyyy-mm-ddTHH:MM, Pakistan time), or null when the bill has no stamped photo. */
+export async function billPhotoTime(file: Blob): Promise<string | null> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdf/pdf.worker.min.mjs', document.baseURI).href;
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  try {
+    const pg = await doc.getPage(1); const vp = pg.getViewport({ scale: 3 });
+    const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const cx = c.getContext('2d', { willReadFrequently: true })!; cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height);
+    await pg.render({ canvasContext: cx, viewport: vp }).promise;
+    const { readStampAnywhere } = await import('./meterPhoto');
+    return (await readStampAnywhere(c)).at ?? null;
+  } finally { await doc.destroy(); }
+}

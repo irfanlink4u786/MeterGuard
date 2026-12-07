@@ -597,3 +597,6 @@ th{background:#f4f8f6;color:#46695c}
 .rf-bar-l{font-size:11px;color:#6b7f86;height:22px;line-height:22px;font-weight:700}
 .rf-crit{position:absolute;left:0;right:0;border-top:2px dashed #b91c1c;pointer-events:none}
 .rf-crit span{position:absolute;right:0;top:-16px;font-size:10px;font-weight:800;color:#b91c1c;background:#fff;padding:0 3px}
+.mg-timefix{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#eef8f2;border:1px solid #bfe3cc;border-radius:12px;padding:10px 14px;margin:0 0 12px}
+.mg-timefix small{display:block;color:#56707a;font-size:12px;margin-top:2px}
+.mg-timefix span{font-weight:700;color:#0b6e4f;font-size:13px}
