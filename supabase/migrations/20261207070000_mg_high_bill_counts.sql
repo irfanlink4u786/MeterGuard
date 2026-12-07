@@ -1,0 +1,3 @@
+-- High bills per sub-region on its latest bill month (welcome page tiles). Same rules as the Overview page:
+-- criteria = HQ locked > HQ limit > RMS > average of >=2 of the 3 previous months; flagged above criteria + 10%.
+-- (Applied to the project on 2026-12-07; see function body in the database.)
