@@ -137,7 +137,7 @@ export default function ReadingSnapForm(p: {
           {(s.lcd || urls[R.key]) && <img src={s.lcd || urls[R.key]} alt={`${R.label} display`} className="rf-lcd" />}
           {s.busy && <small className="rf-note"><Loader2 size={13} className="spin" /> Reading the meter…</small>}
           {(has || s.busy) && <div className="rf-value">
-            <input type="number" step="0.01" inputMode="decimal" value={p.values[R.key]} placeholder={s.busy ? 'Reading…' : 'Type kWh from the display'} disabled={s.busy}
+            <input type="number" step="any" inputMode="decimal" value={p.values[R.key]} placeholder={s.busy ? 'Reading…' : 'Type kWh from the display'} disabled={s.busy}
               onChange={e => { const v = e.target.value; p.setValue(R.key, v); const changed = v !== (s.auto ?? ''); p.setEdited(changed ? [...new Set([...p.edited, R.key])] : p.edited.filter(x => x !== R.key)); put(R.key, { warn: false, note: changed ? 'Corrected by hand — saved as edited' : 'Read from the photo — correct it if wrong' }); }} />
             <span className="rf-unit">kWh</span><Pencil size={15} className="rf-pen" />
           </div>}
