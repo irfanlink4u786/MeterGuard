@@ -105,6 +105,8 @@ type HB = ReturnType<typeof useHighBill>;
 const card = (label: string, value: string, note: string, tone: 'ok' | 'bad' | 'neutral' | 'info' = 'neutral', icon?: JSX.Element) =>
   <div className={'hb-kpi ' + tone} key={label}><span>{icon}{label}</span><strong>{value}</strong><em>{note}</em></div>;
 
+export const kpiCard = card;
+
 function findingKey(f: { site_id: string; billing_month: string }) { return f.site_id + '|' + f.billing_month.slice(0, 7); }
 
 // ---------------------------------------------------------------- Overview
