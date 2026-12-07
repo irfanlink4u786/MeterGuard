@@ -1,0 +1,57 @@
+name: Meter Guard Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['mobile/**', '.github/workflows/android-apk.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - name: Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$ANDROID_SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+      - name: Create Android project
+        working-directory: mobile
+        run: |
+          npm install --no-audit --no-fund
+          npx cap add android
+          npx cap sync android
+      - name: App icon, camera and version
+        working-directory: mobile/android
+        run: |
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            cp ../icons/$d.png app/src/main/res/mipmap-$d/ic_launcher.png
+            cp ../icons/$d.png app/src/main/res/mipmap-$d/ic_launcher_round.png
+            rm -f app/src/main/res/mipmap-$d/ic_launcher_foreground.png
+          done
+          rm -rf app/src/main/res/mipmap-anydpi-v26
+          sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />#' app/src/main/AndroidManifest.xml
+          sed -i "s/versionCode 1/versionCode ${GITHUB_RUN_NUMBER}/; s/versionName \"1.0\"/versionName \"1.1.${GITHUB_RUN_NUMBER}\"/" app/build.gradle
+      - name: Build APK
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/MeterGuard.apk"
+      - uses: actions/upload-artifact@v4
+        with: { name: MeterGuard-APK, path: MeterGuard.apk }
+      - name: Publish download link
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release delete android-latest -y --cleanup-tag || true
+          gh release create android-latest MeterGuard.apk --title "Meter Guard Android app" \
+            --notes "Install on Android: download MeterGuard.apk, open it, allow 'Install unknown apps' when asked. The app opens the live Meter Guard site, so it stays up to date without reinstalling. Build ${GITHUB_RUN_NUMBER}."

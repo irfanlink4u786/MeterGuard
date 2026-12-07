@@ -1,0 +1,11 @@
+{
+  "name": "meterguard-android",
+  "private": true,
+  "version": "1.1.0",
+  "description": "Android shell for Meter Guard: opens the live web app, so it updates without reinstalling.",
+  "dependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/cli": "^7.0.0",
+    "@capacitor/core": "^7.0.0"
+  }
+}

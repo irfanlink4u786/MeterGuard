@@ -1,0 +1,11 @@
+{
+  "appId": "com.cmpak.meterguard",
+  "appName": "Meter Guard",
+  "webDir": "www",
+  "server": {
+    "url": "https://meterguard-51oi-three.vercel.app",
+    "androidScheme": "https",
+    "cleartext": false
+  },
+  "android": { "allowMixedContent": false }
+}
