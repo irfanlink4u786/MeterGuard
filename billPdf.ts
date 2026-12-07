@@ -541,19 +541,38 @@ export async function openBillPdf(file: File, onProgress?: (message: string) => 
     return { ...(score(second) >= score(first) ? second : first), ocr: true };
   }
 
+  /**
+   * A bill is complete when its reading date, total register and units check out. When the text layer does not give
+   * that (a DISCO changed its layout, headings drawn as pictures, a new bill design), the page is scanned as an image
+   * (OCR) and read again, so headings printed on the bill are found wherever they are. The better reading wins and the
+   * other fills in any field it is missing.
+   */
+  const complete = (b: BillFields) => b.verified && !!b.readingDate && b.total != null;
+  function merge(a: Read, b: Read): Read {
+    const [best, other] = score(b) > score(a) ? [b, a] : [a, b];
+    const out: Read = { ...best };
+    for (const k of ['readingDate', 'issueDate', 'billMonth', 'reference', 'consumerId', 'mf'] as const) if (out[k] == null && other[k] != null) (out as Record<string, unknown>)[k] = other[k];
+    if (!out.history?.length && other.history?.length) out.history = other.history;
+    out.found = [...new Set([...(best.found ?? []), ...(other.found ?? [])])];
+    return out;
+  }
+  async function read(items: Item[], page: number): Promise<Read> {
+    const direct: Read = { ...parseBillItems(items), ocr: false };
+    if (!direct.hasText) return ocrPage(page);
+    if (complete(direct)) return direct;
+    onProgress?.('Bill layout not recognised from its text — scanning the page…');
+    try { return merge(direct, await ocrPage(page)); } catch { return direct; }
+  }
+
   return {
     pages: doc.numPages,
     /** One page as one bill. */
-    async readPage(p: number): Promise<Read> {
-      const direct = parseBillItems(await textItems(p));
-      return direct.hasText ? { ...direct, ocr: false } : ocrPage(p);
-    },
+    async readPage(p: number): Promise<Read> { return read(await textItems(p), p); },
     /** The whole PDF as one bill (text bills may run over two pages). */
     async readWhole(): Promise<Read> {
       const items: Item[] = [];
       for (let p = 1; p <= Math.min(doc.numPages, 2); p++) items.push(...await textItems(p));
-      const direct = parseBillItems(items);
-      return direct.hasText ? { ...direct, ocr: false } : ocrPage(1);
+      return read(items, 1);
     },
     async close() { if (ocr) await ocr.terminate(); await doc.destroy(); },
   };

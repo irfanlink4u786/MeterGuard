@@ -460,10 +460,10 @@ export default function App(){
         const [master,siteRows,readingRows,billing,rmsRows,cycleRows]=await Promise.all([
           fetchAllPages<MasterSite>((a,b)=>db.from('mg_site_master').select('site_id,grid,sub_region,cluster_owner,ms_gtl,zone_lead,revenue_category',{count:'exact'}).in('sub_region',masterRegions).order('site_id').range(a,b)),
           fetchAllPages<Site>((a,b)=>db.from('meter_sites').select('*',{count:'exact'}).eq('sub_region',region).order('site_code').range(a,b)),
-          fetchAllPages<Reading>((a,b)=>db.from('meter_readings').select('*',{count:'exact'}).order('reading_at',{ascending:false}).range(a,b)),
+          fetchAllPages<Reading>((a,b)=>db.from('meter_readings').select('*',{count:'exact'}).order('reading_at',{ascending:false}).order('id').range(a,b)),
           fetchAllPages<Bill>((a,b)=>db.from('cp_billing_history').select('site_id,billed_month,total_units,sub_region,grid',{count:'exact'}).eq('sub_region',region).order('site_id').order('billed_month',{ascending:false}).range(a,b)),
           fetchAllPages<{site_code:string;hourly_kwh:number}>((a,b)=>db.from('meter_rms_criteria').select('site_code,hourly_kwh',{count:'exact'}).order('site_code').range(a,b)),
-          fetchAllPages<BillCycle>((a,b)=>db.from('meter_billing_cycles').select('id,site_id,billing_month,reading_date,issuance_date,baseline_total,baseline_peak,baseline_offpeak,multiplier,last_billed_kwh,consumer_id,bill_pdf_path,created_at',{count:'exact'}).order('billing_month',{ascending:false}).order('reading_date',{ascending:false}).range(a,b))]);
+          fetchAllPages<BillCycle>((a,b)=>db.from('meter_billing_cycles').select('id,site_id,billing_month,reading_date,issuance_date,baseline_total,baseline_peak,baseline_offpeak,multiplier,last_billed_kwh,consumer_id,bill_pdf_path,created_at',{count:'exact'}).order('billing_month',{ascending:false}).order('reading_date',{ascending:false}).order('id').range(a,b))]);
         const ids=new Set(siteRows.map(x=>x.id));
         setMasterSites(master);setSites(siteRows);setReadings(readingRows.filter(r=>ids.has(r.site_id)));setBills(billing);setCycles(cycleRows.filter(c=>ids.has(c.site_id)));
         setRmsCriteria(Object.fromEntries(rmsRows.filter(x=>Number(x.hourly_kwh)>0).map(x=>[String(x.site_code),Number(x.hourly_kwh)])));
