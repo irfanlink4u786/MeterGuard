@@ -443,3 +443,7 @@ th{background:#f4f8f6;color:#46695c}
 .mg-wc-high small{font-weight:600;opacity:.9;font-size:12px}
 .mg-wc-hq{font-size:12.5px;font-weight:600;color:#ffe9a8}
 .mg-wc-hq b{font-weight:900;color:#fff}
+.mg-masters-search{display:inline-flex;align-items:center;gap:6px;border:1px solid #cfe0d8;border-radius:9px;padding:6px 10px;background:#fff}
+.mg-masters-search input{border:0;outline:0;font:inherit;min-width:180px}
+.mg-masters .mg-due-chip{cursor:pointer;font:inherit}
+.mg-masters .mg-due-tools .primary{display:inline-flex;gap:6px;align-items:center}

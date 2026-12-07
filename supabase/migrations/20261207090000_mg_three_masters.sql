@@ -1,0 +1,6 @@
+-- MeterGuard masters (live views), applied 2026-12-07:
+--   mg_rms_monthly            helper: RMS monthly kWh per site (C6 monthly RMS, else meter_rms_criteria.hourly_kwh x 720 h)
+--   mg_master_rms_evaluation  RMS Evaluation master: RMS vs latest DISCO bill, status Within RMS / Above RMS +10% / No RMS data
+--   mg_master_hq_criteria     HQ Criteria Units master: HQ locked, HQ limit, HQ final, RMS and the applied criteria + basis
+--   mg_master_high_bills      High Bills master: last 13 months of bills above criteria + 10% (window functions), with HQ category and RCA
+-- mg_high_bill_counts() (welcome tiles) reads mg_master_high_bills. Full definitions: see the database (pg_get_viewdef).

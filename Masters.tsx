@@ -1,0 +1,96 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { Database, Download, Search } from 'lucide-react';
+
+type Kind = 'high' | 'hq' | 'rms';
+type Col = { key: string; label: string; num?: boolean; d?: number };
+const MASTERS: Record<Kind, { title: string; view: string; note: string; cols: Col[]; filter: string; order: string }> = {
+  high: {
+    title: 'High Bills master', view: 'mg_master_high_bills', filter: 'bill_month', order: 'excess_kwh',
+    note: 'Every bill of the last 13 months above its criteria + 10%, with its criteria basis, HQ category and RCA. Updates by itself when bills or criteria change.',
+    cols: [{ key: 'site_id', label: 'Site' }, { key: 'grid', label: 'Grid' }, { key: 'team_leader', label: 'Team Lead' }, { key: 'bill_month', label: 'Bill month' },
+      { key: 'billed_kwh', label: 'Billed kWh', num: true }, { key: 'last_month_kwh', label: 'Last month kWh', num: true }, { key: 'criteria_kwh', label: 'Criteria kWh', num: true },
+      { key: 'criteria_basis', label: 'Criteria basis' }, { key: 'excess_kwh', label: 'Excess kWh', num: true }, { key: 'times_criteria', label: '× criteria', num: true, d: 2 },
+      { key: 'hq_site_category', label: 'HQ category' }, { key: 'rca_category', label: 'RCA category' }, { key: 'rca_reason', label: 'RCA reason' }],
+  },
+  hq: {
+    title: 'HQ Criteria Units master', view: 'mg_master_hq_criteria', filter: 'applied_basis', order: 'site_id',
+    note: 'All criteria values per site and the one MeterGuard applies: HQ locked → HQ limit → HQ final (Site Wise Working) → RMS → 3-month average.',
+    cols: [{ key: 'site_id', label: 'Site' }, { key: 'grid', label: 'Grid' }, { key: 'team_leader', label: 'Team Lead' }, { key: 'hq_locked_kwh', label: 'HQ locked kWh', num: true },
+      { key: 'hq_limit_kwh', label: 'HQ limit kWh', num: true }, { key: 'hq_final_kwh', label: 'HQ final kWh', num: true }, { key: 'hq_final_month', label: 'HQ final month' },
+      { key: 'rms_monthly_kwh', label: 'RMS kWh', num: true }, { key: 'applied_criteria_kwh', label: 'Applied criteria kWh', num: true }, { key: 'applied_basis', label: 'Applied basis' },
+      { key: 'hq_site_category', label: 'HQ category' }],
+  },
+  rms: {
+    title: 'RMS Evaluation master', view: 'mg_master_rms_evaluation', filter: 'rms_status', order: 'excess_vs_rms_kwh',
+    note: "Each site's RMS consumption (monthly RMS, or RMS hourly load × 720 h) against its latest DISCO bill. Above RMS +10% means the bill is well over what the equipment drew.",
+    cols: [{ key: 'site_id', label: 'Site' }, { key: 'grid', label: 'Grid' }, { key: 'team_leader', label: 'Team Lead' }, { key: 'rms_hourly_kwh', label: 'RMS kWh/h', num: true, d: 2 },
+      { key: 'rms_monthly_kwh', label: 'RMS kWh/month', num: true }, { key: 'rms_source', label: 'RMS source' }, { key: 'latest_bill_month', label: 'Latest bill' },
+      { key: 'latest_billed_kwh', label: 'Billed kWh', num: true }, { key: 'excess_vs_rms_kwh', label: 'Billed − RMS', num: true }, { key: 'billed_to_rms_ratio', label: '× RMS', num: true, d: 2 },
+      { key: 'rms_status', label: 'Status' }],
+  },
+};
+type Row = Record<string, string | number | null>;
+const fmt = (c: Col, v: unknown) => v == null || v === '' ? '—' : c.num ? Number(v).toLocaleString('en-PK', { maximumFractionDigits: c.d ?? 0 })
+  : /month$/.test(c.key) && typeof v === 'string' ? new Date(v.slice(0, 7) + '-01T00:00:00Z').toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' }) : String(v);
+
+export default function Masters({ client, region }: { client: SupabaseClient; region: string }) {
+  const [kind, setKind] = useState<Kind>('high');
+  const [rows, setRows] = useState<Row[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [pick, setPick] = useState('');
+  const [q, setQ] = useState('');
+  const m = MASTERS[kind];
+
+  useEffect(() => {
+    let live = true; setBusy(true); setErr(''); setRows([]); setPick(''); setQ('');
+    (async () => {
+      const all: Row[] = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await client.from(m.view).select(m.cols.map(c => c.key).concat(m.filter).filter((v, i, a) => a.indexOf(v) === i).join(',')).eq('sub_region', region).order(m.order, { ascending: m.order === 'site_id', nullsFirst: false }).range(from, from + 999);
+        if (error) { if (live) setErr(error.message); break; }
+        all.push(...((data ?? []) as unknown as Row[])); if (!data || data.length < 1000) break;
+      }
+      if (live) { setRows(all); setBusy(false); if (kind === 'high') setPick(String(all.map(r => r.bill_month).sort().pop() ?? '')); }
+    })();
+    return () => { live = false; };
+  }, [client, region, kind, m]);
+
+  const options = useMemo(() => { const c = new Map<string, number>(); for (const r of rows) { const k = String(r[m.filter] ?? '—'); c.set(k, (c.get(k) ?? 0) + 1); } return [...c].sort((a, b) => kind === 'high' ? b[0].localeCompare(a[0]) : b[1] - a[1]); }, [rows, m, kind]);
+  const shown = useMemo(() => rows.filter(r => (!pick || String(r[m.filter] ?? '—') === pick) && (!q || String(r.site_id).includes(q.trim()) || String(r.grid ?? '').toLowerCase().includes(q.trim().toLowerCase()))), [rows, pick, q, m]);
+
+  async function exportXlsx() {
+    const ExcelJS = (await import('exceljs')).default;
+    const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet(m.title.slice(0, 31));
+    ws.columns = [{ header: 'Sub-Region', key: '_sr', width: 12 }, ...m.cols.map(c => ({ header: c.label, key: c.key, width: Math.max(12, c.label.length + 3) }))];
+    for (const r of shown) ws.addRow({ _sr: region, ...Object.fromEntries(m.cols.map(c => [c.key, r[c.key] == null ? null : c.num ? Number(r[c.key]) : /month$/.test(c.key) ? String(r[c.key]).slice(0, 7) : r[c.key]])) });
+    ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF164D43' } };
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+    ws.eachRow((row, i) => { if (i > 1) row.alignment = { horizontal: 'center' }; });
+    ws.getColumn(2).font = { bold: true };
+    const blob = new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${m.title.replace(/\s+/g, '_')}_${region.replace('Central-', 'C')}${pick ? '_' + pick.slice(0, 7) : ''}.xlsx`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  return <section className="mg-reading-panel mg-masters">
+    <div className="mg-section-title"><Database size={20} /> Masters — {region}</div>
+    <div className="hb-subtabs">{(Object.keys(MASTERS) as Kind[]).map(k => <button key={k} type="button" className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>{MASTERS[k].title}</button>)}</div>
+    <p className="hb-note">{m.note}</p>
+    <div className="mg-due-chips">
+      <button type="button" className={'mg-due-chip all' + (!pick ? ' on' : '')} onClick={() => setPick('')}><b>{rows.length.toLocaleString()}</b>All</button>
+      {options.slice(0, kind === 'high' ? 6 : 8).map(([k, n]) => <button key={k} type="button" className={'mg-due-chip' + (pick === k ? ' on' : '')} onClick={() => setPick(pick === k ? '' : k)}><b>{n.toLocaleString()}</b>{kind === 'high' ? fmt({ key: 'bill_month', label: '' }, k) : k}</button>)}
+    </div>
+    <div className="mg-due-tools">
+      <label className="mg-masters-search"><Search size={15} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Site ID or grid" /></label>
+      <button type="button" className="primary" disabled={!shown.length} onClick={() => void exportXlsx()}><Download size={16} /> Export Excel ({shown.length.toLocaleString()})</button>
+    </div>
+    {err && <div className="mg-bill-note err">{err}</div>}
+    <div className="table-wrap"><table className="mg-bill-table"><thead><tr>{m.cols.map(c => <th key={c.key}>{c.label}</th>)}</tr></thead>
+      <tbody>{busy ? <tr><td colSpan={m.cols.length} className="mg-bill-empty-row">Loading…</td></tr>
+        : shown.slice(0, 500).map((r, i) => <tr key={String(r.site_id) + String(r.bill_month ?? '') + i}>{m.cols.map(c => <td key={c.key} className={(c.key === 'excess_kwh' || (c.key === 'rms_status' && r[c.key] === 'Above RMS +10%') || (c.key === 'excess_vs_rms_kwh' && Number(r[c.key]) > 0)) ? 'bad' : ''}>{c.key === 'site_id' ? <b>{fmt(c, r[c.key])}</b> : fmt(c, r[c.key])}</td>)}</tr>)}
+        {!busy && !shown.length && <tr><td colSpan={m.cols.length} className="mg-bill-empty-row">No rows.</td></tr>}</tbody></table></div>
+    {shown.length > 500 && <small>Showing 500 of {shown.length.toLocaleString()} — the Excel export has all rows.</small>}
+  </section>;
+}

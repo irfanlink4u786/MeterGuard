@@ -43,24 +43,19 @@ export function useHighBill(client: SupabaseClient, region: string) {
   const load = useCallback(async () => {
     setState(s => ({ ...s, loading: true, error: '' }));
     try {
-      const [rows, hq, rms, sites, db, hqf] = await Promise.all([
+      const [rows, sites, db, cm] = await Promise.all([
         pages<{ site_id: string; grid: string | null; team_leader: string | null; months: Record<string, number> }>((a, b) => client.rpc('mg_region_billing', { p_region: region }).range(a, b)),
-        pages<{ site_id: string; locked_kwh: number }>((a, b) => client.from('mg_master_hq_locked_criteria').select('site_id,locked_kwh').range(a, b)),
-        pages<{ site_id: string; rms_kwh: number }>((a, b) => client.from('mg_master_rms_consumption').select('site_id,rms_kwh').range(a, b)),
-        pages<{ id: string; site_code: string; monthly_limit: number | null }>((a, b) => client.from('meter_sites').select('id,site_code,monthly_limit').eq('sub_region', region).range(a, b)),
+        pages<{ id: string; site_code: string }>((a, b) => client.from('meter_sites').select('id,site_code').eq('sub_region', region).range(a, b)),
         pages<{ site_id: string; grid: string | null; team_leader: string | null }>((a, b) => client.from('mg_site_db').select('site_id,grid,team_leader').eq('sub_region', region).range(a, b)),
-        pages<{ site_id: string; final_criteria_kwh: number | null; site_category: string | null; month: string }>((a, b) => client.from('mg_master_hq_final_criteria').select('site_id,final_criteria_kwh,site_category,month').eq('sub_region', region).range(a, b)).catch(() => []),
+        // HQ criteria units master: the criteria MeterGuard applies to each site (HQ locked > HQ limit > HQ final > RMS).
+        pages<{ site_id: string; applied_criteria_kwh: number | null; applied_basis: string; hq_site_category: string | null; hq_final_month: string | null }>((a, b) => client.from('mg_master_hq_criteria').select('site_id,applied_criteria_kwh,applied_basis,hq_site_category,hq_final_month').eq('sub_region', region).range(a, b)),
       ]);
       const sdb = new Map(db.map(x => [x.site_id, x]));
       const bills = new Map<string, { grid: string; tl: string; m: Record<string, number> }>();
       for (const r of rows) bills.set(r.site_id, { grid: (sdb.get(r.site_id)?.grid || r.grid || 'Unassigned').toUpperCase(), tl: sdb.get(r.site_id)?.team_leader || r.team_leader || '—', m: r.months || {} });
       const crit = new Map<string, { kwh: number; basis: string }>();
-      for (const x of rms) if (Number(x.rms_kwh) > 0) crit.set(String(x.site_id), { kwh: Number(x.rms_kwh), basis: 'RMS' });
-      // HQ Final criteria (HQ Site Wise Working): ahead of RMS, behind the HQ limit and HQ locked values.
-      for (const x of hqf) if (Number(x.final_criteria_kwh) > 0) crit.set(String(x.site_id), { kwh: Number(x.final_criteria_kwh), basis: 'HQ final' });
-      const hqCat = new Map(hqf.map(x => [String(x.site_id), { cat: x.site_category ?? '', month: String(x.month).slice(0, 7) }]));
-      for (const x of sites) if (Number(x.monthly_limit) > 0) crit.set(String(x.site_code), { kwh: Number(x.monthly_limit), basis: 'HQ limit' });
-      for (const x of hq) if (Number(x.locked_kwh) > 0) crit.set(String(x.site_id), { kwh: Number(x.locked_kwh), basis: 'HQ locked' });
+      for (const x of cm) if (Number(x.applied_criteria_kwh) > 0) crit.set(String(x.site_id), { kwh: Number(x.applied_criteria_kwh), basis: x.applied_basis });
+      const hqCat = new Map(cm.filter(x => x.hq_site_category).map(x => [String(x.site_id), { cat: x.hq_site_category ?? '', month: String(x.hq_final_month ?? '').slice(0, 7) }]));
       let findings: Finding[] = [], tableMissing = false;
       const f = await client.from('mg_high_bill_findings').select('*').eq('sub_region', region).limit(10000);
       if (f.error) tableMissing = /does not exist|schema cache/i.test(f.error.message); else findings = (f.data as Finding[]) ?? [];
