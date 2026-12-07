@@ -13,7 +13,7 @@ const LABEL: Record<Register, string> = { total: 'Total (4)', peak: 'Peak (5)', 
 const nf = (v: number) => v.toLocaleString('en-US', { maximumFractionDigits: 2 });
 
 /** Fills unreadable digits / a missing decimal point only when exactly one completion fits just above the last reading. */
-function withPrior(digits: string, kwh: number | null, prior: number | null | undefined): { v: number | null; completed: boolean } {
+export function withPrior(digits: string, kwh: number | null, prior: number | null | undefined): { v: number | null; completed: boolean } {
   if (kwh != null && (prior == null || (kwh >= prior - 1 && kwh <= prior * 1.5 + 5000))) return { v: kwh, completed: false };
   if (prior == null) return { v: kwh, completed: false };
   const raw = digits.replace(/\./g, '').replace(/^[^\d?]+/, '');
