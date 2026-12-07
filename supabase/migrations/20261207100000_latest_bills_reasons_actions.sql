@@ -1,0 +1,7 @@
+-- Applied 2026-12-07 (full definitions live in the database, see pg_get_viewdef):
+--   mg_master_latest_bills       Latest Bills master: latest bill, DISCO reading dates, current reading cycle,
+--                                1st visit required by = cycle reading date + 3 days, 2nd visit required by = next reading date - 2 days, visit status
+--   mg_master_high_bill_reasons  Previous Reasons master: MeterGuard RCA + HQ billing history + C6 investigation + site investigation, mapped to standard reasons
+--   mg_action_taken              table: site_id, sub_region, action_type (6 types), action_date, details, reference; RLS meter_can_access_code(site_id)
+--   mg_master_action_impact      before (avg of 3 bills before the action) vs after (bills after, else two field readings x 720 h), saving, surveillance status
+--   mg_high_bill_counts()        + band_8_10k, band_10k_plus (latest month)

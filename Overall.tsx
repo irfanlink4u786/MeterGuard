@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { AlertTriangle, ArrowLeft, ArrowRight, Repeat, TrendingUp, Trophy } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRight, Repeat, ShieldCheck, TrendingUp, Trophy } from 'lucide-react';
 import { useHighBill, monthLabel, kpiCard as card, type Finding, type SiteMonth } from './HighBill';
 
 type Region = { key: string; short: string; color: string };
@@ -45,6 +45,8 @@ function summarise(r: Region, hb: HB): Sum | null {
 
 export default function Overall({ client, regions, onBack, onOpen }: { client: SupabaseClient; regions: readonly Region[]; onBack: () => void; onOpen: (region: string) => void }) {
   const [data, setData] = useState<Record<string, HB>>({});
+  const [acts, setActs] = useState<{ sub_region: string | null; action_type: string; surveillance_status: string; saving_kwh_month: number | null }[]>([]);
+  useEffect(() => { void client.from('mg_master_action_impact').select('sub_region,action_type,surveillance_status,saving_kwh_month').limit(10000).then(({ data: d }) => setActs((d ?? []) as typeof acts)); }, [client]);
   const onData = useCallback((r: string, hb: HB) => setData(d => ({ ...d, [r]: hb })), []);
   const sums = useMemo(() => regions.map(r => data[r.key] ? summarise(r, data[r.key]) : null), [regions, data]);
   const done = sums.filter((s): s is Sum => !!s), loading = regions.length - Object.keys(data).length;
@@ -84,6 +86,18 @@ export default function Overall({ client, regions, onBack, onOpen }: { client: S
             : <td colSpan={12} className="hb-empty">{data[r.key] ? 'No billing data' : 'Loading…'}</td>}
           <td><button type="button" className="photo-btn" onClick={() => onOpen(r.key)}>Open <ArrowRight size={13} /></button></td></tr>; })}
           {done.length > 1 && <tr className="mg-overall-total"><td><b>Central</b></td><td>{months.map(m => monthLabel(m).slice(0, 3)).join('/')}</td><td>{nf(tot.sites)}</td><td>{nf(tot.billed)}</td><td>{pct(change)}</td><td><b>{nf(tot.high)}</b></td><td>{nf(done.reduce((a, s) => a + s.hqHigh, 0))}</td><td>{nf(tot.excess)}</td><td>{nf(tot.rca)} / {nf(tot.high)}</td><td>{nf(done.reduce((a, s) => a + s.actual, 0))}</td><td>{nf(done.reduce((a, s) => a + s.highBilling, 0))}</td><td>{nf(tot.visited)} / {nf(tot.high)}</td><td>{nf(done.reduce((a, s) => a + s.repeaters.length, 0))}</td><td /></tr>}</tbody></table></div>
+
+      <h3 className="mg-overall-h"><ShieldCheck size={17} /> Action taken &amp; impact</h3>
+      <div className="hb-table"><table><thead><tr><th>Sub-region</th><th>Actions</th><th>CP meter replaced</th><th>CP theft removed</th><th>Other actions</th><th>Under surveillance</th><th>Verified (2 visits)</th><th>Saving verified kWh/month</th></tr></thead>
+        <tbody>{[...regions.map(r => ({ key: r.key, label: <><b style={{ color: r.color }}>{r.short}</b> <small>{r.key}</small></>, list: acts.filter(a => a.sub_region === r.key) })), { key: 'all', label: <b>Central</b>, list: acts }].map(g => {
+          const v = g.list.filter(a => a.surveillance_status.startsWith('Verified'));
+          return <tr key={g.key} className={g.key === 'all' ? 'mg-overall-total' : ''}><td>{g.label}</td><td>{nf(g.list.length)}</td>
+            <td>{nf(g.list.filter(a => a.action_type === 'CP meter replaced (faulty)').length)}</td><td>{nf(g.list.filter(a => a.action_type === 'CP theft removed').length)}</td>
+            <td>{nf(g.list.filter(a => !['CP meter replaced (faulty)', 'CP theft removed'].includes(a.action_type)).length)}</td>
+            <td className={g.list.length - v.length ? 'bad' : ''}>{nf(g.list.length - v.length)}</td><td className="ok">{nf(v.length)}</td>
+            <td className="ok"><b>{nf(v.reduce((s, a) => s + Math.max(0, Number(a.saving_kwh_month ?? 0)), 0))}</b></td></tr>;
+        })}</tbody></table></div>
+      {!acts.length && <p className="hb-note">No actions uploaded yet. Each sub-region uploads its actions on the <b>Action Taken &amp; Impact</b> page; the sites then stay under surveillance until two field visits confirm the saving.</p>}
 
       <h3 className="mg-overall-h"><Trophy size={17} /> Worst 20 high-bill sites — all sub-regions</h3>
       <div className="hb-table"><table><thead><tr><th>#</th><th>Site</th><th>Sub-region</th><th>Grid</th><th>Team Lead</th><th>Bill month</th><th>Billed kWh</th><th>Criteria kWh</th><th>Excess kWh</th><th>× criteria</th><th>High in last 3 bills</th><th>HQ category (Sep-26)</th><th>RCA</th><th>Visited this month</th></tr></thead>

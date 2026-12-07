@@ -2,9 +2,17 @@ import { useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { Database, Download, Search } from 'lucide-react';
 
-type Kind = 'high' | 'hq' | 'rms';
+type Kind = 'latest' | 'high' | 'reasons' | 'hq' | 'rms';
 type Col = { key: string; label: string; num?: boolean; d?: number };
 const MASTERS: Record<Kind, { title: string; view: string; note: string; cols: Col[]; filter: string; order: string }> = {
+  latest: {
+    title: 'Latest Bills master', view: 'mg_master_latest_bills', filter: 'visit_status', order: 'visit1_required_by',
+    note: "Each site's latest DISCO bill and reading dates, and the two field visits required in the current reading cycle: 1st visit by the DISCO reading date + 3 days, 2nd visit by the next reading date − 2 days.",
+    cols: [{ key: 'site_id', label: 'Site' }, { key: 'grid', label: 'Grid' }, { key: 'team_leader', label: 'Team Lead' }, { key: 'latest_bill_month', label: 'Latest bill' },
+      { key: 'latest_billed_kwh', label: 'Billed kWh', num: true }, { key: 'disco_reading_date', label: 'Last DISCO reading' }, { key: 'disco_total_register', label: 'DISCO register', num: true },
+      { key: 'current_cycle_reading_date', label: 'Cycle reading date' }, { key: 'visit1_required_by', label: '1st visit required by' }, { key: 'visit1_at', label: '1st visit done' },
+      { key: 'visit2_required_by', label: '2nd visit required by' }, { key: 'visit2_at', label: '2nd visit done' }, { key: 'next_reading_date', label: 'Next DISCO reading' }, { key: 'visit_status', label: 'Status' }],
+  },
   high: {
     title: 'High Bills master', view: 'mg_master_high_bills', filter: 'bill_month', order: 'excess_kwh',
     note: 'Every bill of the last 13 months above its criteria + 10%, with its criteria basis, HQ category and RCA. Updates by itself when bills or criteria change.',
@@ -12,6 +20,13 @@ const MASTERS: Record<Kind, { title: string; view: string; note: string; cols: C
       { key: 'billed_kwh', label: 'Billed kWh', num: true }, { key: 'last_month_kwh', label: 'Last month kWh', num: true }, { key: 'criteria_kwh', label: 'Criteria kWh', num: true },
       { key: 'criteria_basis', label: 'Criteria basis' }, { key: 'excess_kwh', label: 'Excess kWh', num: true }, { key: 'times_criteria', label: '× criteria', num: true, d: 2 },
       { key: 'hq_site_category', label: 'HQ category' }, { key: 'rca_category', label: 'RCA category' }, { key: 'rca_reason', label: 'RCA reason' }],
+  },
+  reasons: {
+    title: 'Previous Reasons master', view: 'mg_master_high_bill_reasons', filter: 'standard_reason', order: 'reason_month',
+    note: 'Every high-billing reason recorded for a site — MeterGuard RCA, HQ billing history (Sep-25 onward), the C6 investigation and site investigations — mapped to the standard reasons.',
+    cols: [{ key: 'site_id', label: 'Site' }, { key: 'grid', label: 'Grid' }, { key: 'team_leader', label: 'Team Lead' }, { key: 'reason_month', label: 'Month' }, { key: 'source', label: 'Source' },
+      { key: 'original_reason', label: 'Reason as recorded' }, { key: 'standard_reason', label: 'Standard reason' }, { key: 'category', label: 'Category' },
+      { key: 'reasons_on_record', label: 'Reasons on record', num: true }, { key: 'latest_reason', label: 'Latest reason' }, { key: 'remarks', label: 'Remarks' }],
   },
   hq: {
     title: 'HQ Criteria Units master', view: 'mg_master_hq_criteria', filter: 'applied_basis', order: 'site_id',
@@ -32,10 +47,11 @@ const MASTERS: Record<Kind, { title: string; view: string; note: string; cols: C
 };
 type Row = Record<string, string | number | null>;
 const fmt = (c: Col, v: unknown) => v == null || v === '' ? '—' : c.num ? Number(v).toLocaleString('en-PK', { maximumFractionDigits: c.d ?? 0 })
-  : /month$/.test(c.key) && typeof v === 'string' ? new Date(v.slice(0, 7) + '-01T00:00:00Z').toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' }) : String(v);
+  : /month$/.test(c.key) && typeof v === 'string' ? new Date(v.slice(0, 7) + '-01T00:00:00Z').toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' })
+  : /(_at|_by|_date)$/.test(c.key) && typeof v === 'string' ? new Date(v.length <= 10 ? v + 'T12:00:00+05:00' : v).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit', timeZone: 'Asia/Karachi' }) : String(v);
 
 export default function Masters({ client, region }: { client: SupabaseClient; region: string }) {
-  const [kind, setKind] = useState<Kind>('high');
+  const [kind, setKind] = useState<Kind>('latest');
   const [rows, setRows] = useState<Row[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -48,7 +64,7 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
     (async () => {
       const all: Row[] = [];
       for (let from = 0; ; from += 1000) {
-        const { data, error } = await client.from(m.view).select(m.cols.map(c => c.key).concat(m.filter).filter((v, i, a) => a.indexOf(v) === i).join(',')).eq('sub_region', region).order(m.order, { ascending: m.order === 'site_id', nullsFirst: false }).range(from, from + 999);
+        const { data, error } = await client.from(m.view).select(m.cols.map(c => c.key).concat(m.filter).filter((v, i, a) => a.indexOf(v) === i).join(',')).eq('sub_region', region).order(m.order, { ascending: ['site_id', 'visit1_required_by'].includes(m.order), nullsFirst: false }).range(from, from + 999);
         if (error) { if (live) setErr(error.message); break; }
         all.push(...((data ?? []) as unknown as Row[])); if (!data || data.length < 1000) break;
       }
@@ -89,7 +105,7 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
     {err && <div className="mg-bill-note err">{err}</div>}
     <div className="table-wrap"><table className="mg-bill-table"><thead><tr>{m.cols.map(c => <th key={c.key}>{c.label}</th>)}</tr></thead>
       <tbody>{busy ? <tr><td colSpan={m.cols.length} className="mg-bill-empty-row">Loading…</td></tr>
-        : shown.slice(0, 500).map((r, i) => <tr key={String(r.site_id) + String(r.bill_month ?? '') + i}>{m.cols.map(c => <td key={c.key} className={(c.key === 'excess_kwh' || (c.key === 'rms_status' && r[c.key] === 'Above RMS +10%') || (c.key === 'excess_vs_rms_kwh' && Number(r[c.key]) > 0)) ? 'bad' : ''}>{c.key === 'site_id' ? <b>{fmt(c, r[c.key])}</b> : fmt(c, r[c.key])}</td>)}</tr>)}
+        : shown.slice(0, 500).map((r, i) => <tr key={String(r.site_id) + String(r.bill_month ?? '') + i}>{m.cols.map(c => <td key={c.key} className={(c.key === 'excess_kwh' || (c.key === 'rms_status' && r[c.key] === 'Above RMS +10%') || (c.key === 'excess_vs_rms_kwh' && Number(r[c.key]) > 0) || (c.key === 'visit_status' && /overdue/.test(String(r[c.key])))) ? 'bad' : (c.key === 'visit_status' && /done/.test(String(r[c.key]))) ? 'ok' : ''}>{c.key === 'site_id' ? <b>{fmt(c, r[c.key])}</b> : fmt(c, r[c.key])}</td>)}</tr>)}
         {!busy && !shown.length && <tr><td colSpan={m.cols.length} className="mg-bill-empty-row">No rows.</td></tr>}</tbody></table></div>
     {shown.length > 500 && <small>Showing 500 of {shown.length.toLocaleString()} — the Excel export has all rows.</small>}
   </section>;
