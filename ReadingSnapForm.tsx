@@ -21,7 +21,7 @@ export default function ReadingSnapForm(p: {
   client: SupabaseClient; sites: Site[]; region: string;
   selected: string; setSelected: (v: string) => void; search: string; setSearch: (v: string) => void;
   prior: (siteId: string) => Prior; last: { total: number | null; at: string } | null;
-  bill: { at: string; total: number; mf: number; month: string; billed: number | null } | null; visits: { at: string; total: number }[];
+  bill: { at: string; total: number; mf: number; month: string; billed: number | null; hasPdf: boolean } | null; visits: { at: string; total: number }[];
   values: Record<Register, string>; setValue: (r: Register, v: string) => void;
   photos: Record<Register, File | null>; setPhoto: (r: Register, f: File | null) => void;
   date: string; setDate: (v: string) => void; stamp: Stamp | null; setStamp: (s: Stamp | null) => void;
@@ -195,7 +195,7 @@ const mon = (m: string) => new Date(m.slice(0, 7) + '-01T00:00:00Z').toLocaleDat
 
 /** Bill reading (R0) → 1st visit → 2nd visit, units since the bill, time elapsed and the 30-day forecast, with the last 3 billed months. */
 function BillingKpis({ bill, visits, current, critDay, history }: {
-  bill: { at: string; total: number; mf: number; month: string; billed: number | null } | null; visits: { at: string; total: number }[];
+  bill: { at: string; total: number; mf: number; month: string; billed: number | null; hasPdf: boolean } | null; visits: { at: string; total: number }[];
   current: { at: string; total: number } | null; critDay: number | null; history: { month: string; kwh: number }[];
 }) {
   const after = bill ? visits.filter(v => Date.parse(v.at) > Date.parse(bill.at)) : visits;
@@ -203,20 +203,26 @@ function BillingKpis({ bill, visits, current, critDay, history }: {
   const v2 = after[0] ? (current ?? after[1] ?? null) : null;
   const latest = v2 ?? v1;
   const mf = bill?.mf || 1;
-  const units = bill && latest ? (latest.total - bill.total) * mf : null;
-  const hours = bill && latest ? (Date.parse(latest.at) - Date.parse(bill.at)) / 3600000 : null;
+  // Starting point rule: only a bill PDF read within 35 days before the latest visit. Otherwise it is reference only.
+  const ageDays = bill && latest ? (Date.parse(latest.at) - Date.parse(bill.at)) / 864e5 : null;
+  const refOnly = !!bill && (!bill.hasPdf || (ageDays != null && ageDays > 35));
+  const refWhy = !bill ? '' : !bill.hasPdf ? 'no bill PDF' : `${Math.round(ageDays ?? 0)} days old`;
+  const start = bill && !refOnly ? { at: bill.at, total: bill.total } : (v2 ? v1 : null);
+  const end = start === v1 ? v2 : latest;
+  const units = start && end ? (end.total - start.total) * mf : null;
+  const hours = start && end ? (Date.parse(end.at) - Date.parse(start.at)) / 3600000 : null;
   const forecast = units != null && hours && hours > 0 && units >= 0 ? units / hours * 720 : null;
   const avg3 = history.length ? history.reduce((a, h) => a + h.kwh, 0) / history.length : null;
   const change = forecast != null && avg3 ? (forecast - avg3) / avg3 * 100 : null;
   const crit = critDay != null ? critDay * 30 : null;
   const k = (v: number | null | undefined, d = 0) => v == null ? '—' : nf(v, d);
   const cards = [
-    { t: 'Last bill reading', v: bill ? k(bill.total, 0) : '—', s: bill ? dt(bill.at) : 'No bill on file', c: 'k1' },
+    { t: refOnly ? 'Last bill · reference' : 'Last bill reading', v: bill ? k(bill.total, 0) : '—', s: bill ? dt(bill.at) + (refOnly ? ` · ${refWhy}` : '') : 'No bill PDF on file', c: 'k1' + (refOnly ? ' ref' : '') },
     { t: '1st visit total', v: v1 ? k(v1.total, 2) : '—', s: v1 ? dt(v1.at) + (v1 === current ? ' · this visit' : '') : 'Pending', c: 'k2' },
-    { t: 'Units consumed', v: k(units), s: 'kWh since bill' + (mf !== 1 ? ` · MF ${mf}` : ''), c: 'k3' },
+    { t: 'Units consumed', v: k(units), s: (start === v1 ? 'kWh 1st → 2nd visit' : units != null ? 'kWh since bill' : refOnly ? 'Needs 2 visits (bill is reference)' : 'Needs a visit') + (mf !== 1 && units != null ? ` · MF ${mf}` : ''), c: 'k3' },
     { t: 'Time elapsed', v: hours != null ? `${k(hours / 24, 1)} d` : '—', s: hours != null ? `${k(hours, 0)} hours` : '', c: 'k4' },
     { t: '2nd visit total', v: v2 ? k(v2.total, 2) : '—', s: v2 ? dt(v2.at) + (v2 === current ? ' · this visit' : '') : 'Pending', c: 'k5' },
-    { t: 'Forecast bill', v: forecast != null ? k(forecast) : '—', s: forecast != null ? 'kWh / 30 days' + (crit ? ` · criterion ${k(crit)}` : '') : 'Needs bill + visit', c: 'k6' + (forecast != null && crit != null && forecast > crit * 1.1 ? ' hot' : '') },
+    { t: 'Forecast bill', v: forecast != null ? k(forecast) : '—', s: forecast != null ? 'kWh / 30 days' + (crit ? ` · criterion ${k(crit)}` : '') : refOnly ? 'Needs 2 visits — bill is reference only' : 'Needs bill PDF + visit', c: 'k6' + (forecast != null && crit != null && forecast > crit * 1.1 ? ' hot' : '') },
   ];
   const bars = [...history.map(h => ({ l: mon(h.month), v: h.kwh, f: false })), ...(forecast != null ? [{ l: 'Forecast', v: forecast, f: true }] : [])];
   const max = Math.max(1, ...bars.map(b => b.v), crit ?? 0);

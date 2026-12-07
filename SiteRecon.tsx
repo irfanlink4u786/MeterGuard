@@ -64,7 +64,9 @@ export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle 
   if (!hasBill && rd && latest) { nextAt = nextOnDay(rd.day, Math.max(Date.parse(latest.reading_at), now - 2 * 24 * H)); prevAt = nextAt != null ? monthBefore(nextAt) : null; }
   // Old bill (its next reading date has already passed before the latest noted reading): the bill reading is just
   // another noted reading, and the forecast rolls forward to the next reading on the same day of the month.
-  const stale = hasBill && latest != null && nextAt != null && nextAt < Date.parse(latest.reading_at);
+  // Bill is a starting point only when its PDF is on file and it is not past its next reading date; otherwise reference only.
+  const noPdf = hasBill && !cycle!.bill_pdf_path;
+  const stale = hasBill && ((latest != null && nextAt != null && nextAt < Date.parse(latest.reading_at)) || (noPdf && latest != null));
   if (stale) { const d = new Date(r0At! + 5 * H).getUTCDate(); nextAt = nextOnDay(rd?.day ?? d, Math.max(Date.parse(latest!.reading_at), now - 2 * 24 * H)); prevAt = nextAt != null ? monthBefore(nextAt) : null; }
   const nextEstimated = !hasBill || stale || !cycle!.next_reading_date;
   let rate: number | null = null, rateBasis = '', usedSoFar: number | null = null, invalid = false, invalidNote = '';
@@ -72,7 +74,7 @@ export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle 
     usedSoFar = (Number(latest.total_register) - base) * mf;
     const fromAt = v2 ? Date.parse(v1!.reading_at) : baseAt, fromVal = v2 ? Number(v1!.total_register) : base;
     const hrs = (Date.parse(latest.reading_at) - fromAt) / H, used = (Number(latest.total_register) - fromVal) * mf;
-    if (hrs > 0 && used >= 0 && usedSoFar >= 0) { rate = used / hrs; rateBasis = v2 ? 'rate between the two visits' : hasBill ? (stale ? 'average rate since the last bill' : 'rate since the bill') : 'rate since the first reading'; }
+    if (hrs > 0 && used >= 0 && usedSoFar >= 0) { rate = used / hrs; rateBasis = v2 ? 'rate between the two visits' : hasBill ? (stale ? 'average rate since the reference bill (needs a 2nd visit to confirm)' : 'rate since the bill') : 'rate since the first reading'; }
     else invalid = true;
     // Implausible jump (typo, wrong register or a skipped digit): a telecom site does not draw more than ~60 kWh/h,
     // nor 8x its own HQ / RMS / last-bill level. Such a reading is flagged instead of being projected.
@@ -108,7 +110,7 @@ export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle 
   const flagged = tone === 'high' || tone === 'disco' || tone === 'watch';
   const s1: Step = start && !hasBill
     ? { label: 'NOTED READING', date: day(start.reading_at), big: n2(Number(start.total_register)), line1: 'starting point', line2: 'no bill needed', done: true }
-    : hasBill ? { label: 'LAST BILL', date: day(cycle!.reading_date!), big: n2(r0!), line1: 'kWh on the bill' + (mf !== 1 ? ` · MF ${mf}` : ''), line2: lastBilled != null ? 'billed ' + n0(lastBilled) : 'bill reading', done: true, ink: '#0b6851' }
+    : hasBill ? { label: stale ? 'LAST BILL · REFERENCE' : 'LAST BILL', date: day(cycle!.reading_date!), big: n2(r0!), line1: stale ? (noPdf ? 'no bill PDF — reference only' : 'old bill — reference only') : 'kWh on the bill' + (mf !== 1 ? ` · MF ${mf}` : ''), line2: lastBilled != null ? 'billed ' + n0(lastBilled) : 'bill reading', done: true, ink: stale ? '#8a4b00' : '#0b6851' }
     : { label: 'LAST BILL', date: '—', big: 'Upload', line1: 'no bill yet', line2: 'Bills page', done: false, ink: '#7a4300' };
   const visitStep = (label: string, v: ReconReading | null, prevAt: number | null, prevVal: number | null): Step => {
     if (!v) return { label, date: '', big: '', line1: '', line2: '', done: false };
