@@ -27,3 +27,6 @@ language sql stable security invoker set search_path = public as $$
   from crit group by sub_region order by sub_region
 $$;
 grant execute on function public.mg_high_bill_counts() to authenticated;
+
+-- Superseded on 2026-12-07 by the version in the database: adds HQ Final criteria (mg_master_hq_final_criteria) after the HQ limit and before RMS,
+-- and returns hq_month / hq_high_billing (HQ's own 'High Billing Site' count) as a reference.

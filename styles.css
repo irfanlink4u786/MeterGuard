@@ -441,3 +441,5 @@ th{background:#f4f8f6;color:#46695c}
 .mg-wc-high{display:inline-flex;align-items:baseline;gap:5px;background:rgba(185,28,28,.85);border:1px solid #fca5a5;color:#fff;border-radius:999px;padding:4px 12px;font-size:14px;font-weight:700}
 .mg-wc-high b{font-size:18px;font-weight:900}
 .mg-wc-high small{font-weight:600;opacity:.9;font-size:12px}
+.mg-wc-hq{font-size:12.5px;font-weight:600;color:#ffe9a8}
+.mg-wc-hq b{font-weight:900;color:#fff}

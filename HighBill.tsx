@@ -39,22 +39,26 @@ async function pages<T>(q: (a: number, b: number) => PromiseLike<{ data: T[] | n
 
 /** Billing of one sub-region with criteria, flags and findings for the latest month. */
 export function useHighBill(client: SupabaseClient, region: string) {
-  const [state, setState] = useState<{ visits: { site_id: string; reading_at: string }[]; uuid: Map<string, string>; cycles: { site_id: string; reading_date: string | null }[]; loading: boolean; error: string; bills: Map<string, { grid: string; tl: string; m: Record<string, number> }>; crit: Map<string, { kwh: number; basis: string }>; findings: Finding[]; tableMissing: boolean }>({ visits: [], uuid: new Map(), cycles: [], loading: true, error: '', bills: new Map(), crit: new Map(), findings: [], tableMissing: false });
+  const [state, setState] = useState<{ visits: { site_id: string; reading_at: string }[]; uuid: Map<string, string>; cycles: { site_id: string; reading_date: string | null }[]; loading: boolean; error: string; bills: Map<string, { grid: string; tl: string; m: Record<string, number> }>; crit: Map<string, { kwh: number; basis: string }>; findings: Finding[]; tableMissing: boolean; hqCat: Map<string, { cat: string; month: string }> }>({ visits: [], uuid: new Map(), cycles: [], loading: true, error: '', bills: new Map(), crit: new Map(), findings: [], tableMissing: false, hqCat: new Map() });
   const load = useCallback(async () => {
     setState(s => ({ ...s, loading: true, error: '' }));
     try {
-      const [rows, hq, rms, sites, db] = await Promise.all([
+      const [rows, hq, rms, sites, db, hqf] = await Promise.all([
         pages<{ site_id: string; grid: string | null; team_leader: string | null; months: Record<string, number> }>((a, b) => client.rpc('mg_region_billing', { p_region: region }).range(a, b)),
         pages<{ site_id: string; locked_kwh: number }>((a, b) => client.from('mg_master_hq_locked_criteria').select('site_id,locked_kwh').range(a, b)),
         pages<{ site_id: string; rms_kwh: number }>((a, b) => client.from('mg_master_rms_consumption').select('site_id,rms_kwh').range(a, b)),
         pages<{ id: string; site_code: string; monthly_limit: number | null }>((a, b) => client.from('meter_sites').select('id,site_code,monthly_limit').eq('sub_region', region).range(a, b)),
         pages<{ site_id: string; grid: string | null; team_leader: string | null }>((a, b) => client.from('mg_site_db').select('site_id,grid,team_leader').eq('sub_region', region).range(a, b)),
+        pages<{ site_id: string; final_criteria_kwh: number | null; site_category: string | null; month: string }>((a, b) => client.from('mg_master_hq_final_criteria').select('site_id,final_criteria_kwh,site_category,month').eq('sub_region', region).range(a, b)).catch(() => []),
       ]);
       const sdb = new Map(db.map(x => [x.site_id, x]));
       const bills = new Map<string, { grid: string; tl: string; m: Record<string, number> }>();
       for (const r of rows) bills.set(r.site_id, { grid: (sdb.get(r.site_id)?.grid || r.grid || 'Unassigned').toUpperCase(), tl: sdb.get(r.site_id)?.team_leader || r.team_leader || '—', m: r.months || {} });
       const crit = new Map<string, { kwh: number; basis: string }>();
       for (const x of rms) if (Number(x.rms_kwh) > 0) crit.set(String(x.site_id), { kwh: Number(x.rms_kwh), basis: 'RMS' });
+      // HQ Final criteria (HQ Site Wise Working): ahead of RMS, behind the HQ limit and HQ locked values.
+      for (const x of hqf) if (Number(x.final_criteria_kwh) > 0) crit.set(String(x.site_id), { kwh: Number(x.final_criteria_kwh), basis: 'HQ final' });
+      const hqCat = new Map(hqf.map(x => [String(x.site_id), { cat: x.site_category ?? '', month: String(x.month).slice(0, 7) }]));
       for (const x of sites) if (Number(x.monthly_limit) > 0) crit.set(String(x.site_code), { kwh: Number(x.monthly_limit), basis: 'HQ limit' });
       for (const x of hq) if (Number(x.locked_kwh) > 0) crit.set(String(x.site_id), { kwh: Number(x.locked_kwh), basis: 'HQ locked' });
       let findings: Finding[] = [], tableMissing = false;
@@ -68,7 +72,7 @@ export function useHighBill(client: SupabaseClient, region: string) {
       const monthStart = (() => { const d = new Date(Date.now() + 5 * 3600e3); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 8, 1) - 5 * 3600e3).toISOString(); })();
       const visits: { site_id: string; reading_at: string }[] = [];
       for (const part of await Promise.all(chunks.map(c => pages<{ site_id: string; reading_at: string }>((a, b) => client.from('meter_readings').select('site_id,reading_at').in('site_id', c).gte('reading_at', monthStart).order('reading_at').range(a, b))))) visits.push(...part);
-      setState({ visits, uuid, cycles, loading: false, error: '', bills, crit, findings, tableMissing });
+      setState({ visits, uuid, cycles, loading: false, error: '', bills, crit, findings, tableMissing, hqCat });
     } catch (e) { setState(s => ({ ...s, loading: false, error: e instanceof Error ? e.message : String(e) })); }
   }, [client, region]);
   useEffect(() => { void load(); }, [load]);

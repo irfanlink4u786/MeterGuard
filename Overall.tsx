@@ -17,8 +17,8 @@ function Loader({ client, region, onData }: { client: SupabaseClient; region: st
   return null;
 }
 
-type Row = SiteMonth & { region: string; month: string; f?: Finding; repeat: number; visited: boolean };
-type Sum = { r: Region; month: string; sites: number; billed: number; billedBoth: number; last: number; change: number | null; high: number; excess: number; rca: number; actual: number; highBilling: number; visited: number; noBill: number; rows: Row[]; repeaters: Row[]; ups: Row[] };
+type Row = SiteMonth & { region: string; month: string; f?: Finding; repeat: number; visited: boolean; hq?: string };
+type Sum = { hqHigh: number; hqMonth: string; r: Region; month: string; sites: number; billed: number; billedBoth: number; last: number; change: number | null; high: number; excess: number; rca: number; actual: number; highBilling: number; visited: number; noBill: number; rows: Row[]; repeaters: Row[]; ups: Row[] };
 
 function summarise(r: Region, hb: HB): Sum | null {
   const L = hb.latest; if (!L) return null;
@@ -29,9 +29,11 @@ function summarise(r: Region, hb: HB): Sum | null {
   const visitedIds = new Set(hb.visits.filter(v => new Date(Date.parse(v.reading_at) + 5 * 3600e3).toISOString().slice(0, 7) === now).map(v => v.site_id));
   const both = rows.filter(x => x.last != null);
   const billed = both.reduce((a, x) => a + x.kwh, 0), last = both.reduce((a, x) => a + (x.last ?? 0), 0);
-  const all: Row[] = rows.map(x => ({ ...x, region: r.key, month: L, f: fmap.get(x.id), repeat: (x.flagged ? 1 : 0) + (flaggedP.has(x.id) ? 1 : 0) + (flaggedP2.has(x.id) ? 1 : 0), visited: visitedIds.has(hb.uuid.get(x.id) ?? '') }));
+  const all: Row[] = rows.map(x => ({ ...x, region: r.key, month: L, f: fmap.get(x.id), repeat: (x.flagged ? 1 : 0) + (flaggedP.has(x.id) ? 1 : 0) + (flaggedP2.has(x.id) ? 1 : 0), visited: visitedIds.has(hb.uuid.get(x.id) ?? ''), hq: hb.hqCat.get(x.id)?.cat }));
   const high = all.filter(x => x.flagged);
+  const hqRows = [...hb.hqCat.values()];
   return {
+    hqHigh: hqRows.filter(x => x.cat === 'High Billing Site').length, hqMonth: hqRows[0]?.month ?? '',
     r, month: L, sites: rows.length, billed: rows.reduce((a, x) => a + x.kwh, 0), billedBoth: billed, last, change: last ? (billed - last) / last * 100 : null,
     high: high.length, excess: high.reduce((a, x) => a + x.excess, 0), rca: high.filter(x => x.f?.sub_category).length,
     actual: high.filter(x => x.f?.category === 'As per Actual').length, highBilling: high.filter(x => x.f?.category === 'High Billing').length,
@@ -72,25 +74,25 @@ export default function Overall({ client, regions, onBack, onOpen }: { client: S
       </div>
 
       <h3 className="mg-overall-h">Sub-regional summary</h3>
-      <div className="hb-table"><table><thead><tr><th>Sub-region</th><th>Bill month</th><th>Sites billed</th><th>Billed kWh</th><th>vs last month</th><th>High bills</th><th>Excess kWh</th><th>RCA given</th><th>As per Actual</th><th>High Billing</th><th>Visited</th><th>Repeat high (3 months)</th><th /></tr></thead>
+      <div className="hb-table"><table><thead><tr><th>Sub-region</th><th>Bill month</th><th>Sites billed</th><th>Billed kWh</th><th>vs last month</th><th>High bills</th><th>HQ high billing</th><th>Excess kWh</th><th>RCA given</th><th>As per Actual</th><th>High Billing</th><th>Visited</th><th>Repeat high (3 months)</th><th /></tr></thead>
         <tbody>{regions.map((r, i) => { const s = sums[i]; return <tr key={r.key}>
           <td><b style={{ color: r.color }}>{r.short}</b> <small>{r.key}</small></td>
           {s ? <><td>{monthLabel(s.month)}</td><td>{nf(s.sites)}{s.noBill ? <small>{nf(s.noBill)} without this bill</small> : null}</td><td>{nf(s.billed)}</td>
-            <td className={s.change != null && s.change > 0 ? 'bad' : 'ok'}>{pct(s.change)}</td><td className="bad"><b>{nf(s.high)}</b><small>{s.sites ? (s.high / s.sites * 100).toFixed(1) + '%' : ''}</small></td>
+            <td className={s.change != null && s.change > 0 ? 'bad' : 'ok'}>{pct(s.change)}</td><td className="bad"><b>{nf(s.high)}</b><small>{s.sites ? (s.high / s.sites * 100).toFixed(1) + '%' : ''}</small></td><td>{nf(s.hqHigh)}<small>{s.hqMonth ? 'HQ ' + monthLabel(s.hqMonth) : ''}</small></td>
             <td className="bad">{nf(s.excess)}</td><td className={s.rca === s.high ? 'ok' : ''}>{nf(s.rca)} / {nf(s.high)}</td><td>{nf(s.actual)}</td><td>{nf(s.highBilling)}</td>
             <td className={s.visited === s.high ? 'ok' : ''}>{nf(s.visited)} / {nf(s.high)}</td><td className={s.repeaters.length ? 'bad' : ''}>{nf(s.repeaters.length)}</td></>
-            : <td colSpan={11} className="hb-empty">{data[r.key] ? 'No billing data' : 'Loading…'}</td>}
+            : <td colSpan={12} className="hb-empty">{data[r.key] ? 'No billing data' : 'Loading…'}</td>}
           <td><button type="button" className="photo-btn" onClick={() => onOpen(r.key)}>Open <ArrowRight size={13} /></button></td></tr>; })}
-          {done.length > 1 && <tr className="mg-overall-total"><td><b>Central</b></td><td>{months.map(m => monthLabel(m).slice(0, 3)).join('/')}</td><td>{nf(tot.sites)}</td><td>{nf(tot.billed)}</td><td>{pct(change)}</td><td><b>{nf(tot.high)}</b></td><td>{nf(tot.excess)}</td><td>{nf(tot.rca)} / {nf(tot.high)}</td><td>{nf(done.reduce((a, s) => a + s.actual, 0))}</td><td>{nf(done.reduce((a, s) => a + s.highBilling, 0))}</td><td>{nf(tot.visited)} / {nf(tot.high)}</td><td>{nf(done.reduce((a, s) => a + s.repeaters.length, 0))}</td><td /></tr>}</tbody></table></div>
+          {done.length > 1 && <tr className="mg-overall-total"><td><b>Central</b></td><td>{months.map(m => monthLabel(m).slice(0, 3)).join('/')}</td><td>{nf(tot.sites)}</td><td>{nf(tot.billed)}</td><td>{pct(change)}</td><td><b>{nf(tot.high)}</b></td><td>{nf(done.reduce((a, s) => a + s.hqHigh, 0))}</td><td>{nf(tot.excess)}</td><td>{nf(tot.rca)} / {nf(tot.high)}</td><td>{nf(done.reduce((a, s) => a + s.actual, 0))}</td><td>{nf(done.reduce((a, s) => a + s.highBilling, 0))}</td><td>{nf(tot.visited)} / {nf(tot.high)}</td><td>{nf(done.reduce((a, s) => a + s.repeaters.length, 0))}</td><td /></tr>}</tbody></table></div>
 
       <h3 className="mg-overall-h"><Trophy size={17} /> Worst 20 high-bill sites — all sub-regions</h3>
-      <div className="hb-table"><table><thead><tr><th>#</th><th>Site</th><th>Sub-region</th><th>Grid</th><th>Team Lead</th><th>Bill month</th><th>Billed kWh</th><th>Criteria kWh</th><th>Excess kWh</th><th>× criteria</th><th>High in last 3 bills</th><th>RCA</th><th>Visited this month</th></tr></thead>
+      <div className="hb-table"><table><thead><tr><th>#</th><th>Site</th><th>Sub-region</th><th>Grid</th><th>Team Lead</th><th>Bill month</th><th>Billed kWh</th><th>Criteria kWh</th><th>Excess kWh</th><th>× criteria</th><th>High in last 3 bills</th><th>HQ category (Sep-26)</th><th>RCA</th><th>Visited this month</th></tr></thead>
         <tbody>{worst.map((x, i) => <tr key={x.region + x.id}>
           <td>{i + 1}</td><td><b>{x.id}</b></td><td>{short(x.region)}</td><td>{x.grid}</td><td>{x.tl}</td><td>{monthLabel(x.month)}</td><td>{nf(x.kwh)}</td><td>{nf(x.criteria)}<small>{x.basis}</small></td>
           <td className="bad"><b>{nf(x.excess)}</b></td><td className="bad">{x.criteria ? (x.kwh / x.criteria).toFixed(1) + '×' : '—'}</td>
-          <td className={x.repeat === 3 ? 'bad' : ''}>{x.repeat} of 3</td><td><span className={'hb-tag ' + (x.f?.sub_category ? 'pend' : 'info')}>{x.f?.sub_category ?? 'Pending RCA'}</span></td>
+          <td className={x.repeat === 3 ? 'bad' : ''}>{x.repeat} of 3</td><td className={x.hq === 'High Billing Site' ? 'bad' : ''}>{x.hq || '—'}</td><td><span className={'hb-tag ' + (x.f?.sub_category ? 'pend' : 'info')}>{x.f?.sub_category ?? 'Pending RCA'}</span></td>
           <td className={x.visited ? 'ok' : 'bad'}>{x.visited ? 'Yes' : 'No'}</td></tr>)}
-          {!worst.length && <tr><td colSpan={13} className="hb-empty">{loading ? 'Loading…' : 'No high bills.'}</td></tr>}</tbody></table></div>
+          {!worst.length && <tr><td colSpan={14} className="hb-empty">{loading ? 'Loading…' : 'No high bills.'}</td></tr>}</tbody></table></div>
 
       <div className="mg-overall-two">
         <div><h3 className="mg-overall-h"><Repeat size={17} /> Repeat offenders — high in each of the last 3 bills</h3>
