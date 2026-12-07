@@ -426,7 +426,9 @@ th{background:#f4f8f6;color:#46695c}
 .hb-carry{display:block;color:#b45309;font-weight:600;font-size:11px;margin-top:2px}
 
 /* Overall (all sub-regions) */
-.mg-welcome-central{grid-column:1/-1;justify-self:center;width:min(100%,460px)}
+.mg-welcome-central{background:linear-gradient(155deg,rgba(12,94,70,.95),rgba(7,59,52,.95) 60%,rgba(175,117,13,.9));border-color:#7ee2b0}
+.mg-welcome-central strong span{color:#9ff0c6}
+@media (min-width:901px){.mg-welcome-grid{grid-template-columns:repeat(4,minmax(0,1fr));max-width:1440px}.mg-welcome-card{min-height:160px}}
 .mg-overall{min-height:100vh;background:#f3f7f5;padding:22px clamp(12px,3vw,36px)}
 .mg-overall-head{display:flex;gap:18px;align-items:center;background:linear-gradient(120deg,#0c3b30,#145c48);color:#fff;border-radius:18px;padding:20px 24px;margin-bottom:18px}
 .mg-overall-head button{display:inline-flex;gap:6px;align-items:center;background:#ffffff1f;color:#fff;border:1px solid #ffffff40;border-radius:10px;padding:9px 14px;font-weight:700;cursor:pointer}
