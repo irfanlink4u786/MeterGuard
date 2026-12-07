@@ -6,7 +6,7 @@ import { scanMeterPhoto, assignRegisters, type MeterScan, type Register } from '
 type Site = { id: string; site_code: string };
 export type Prior = Partial<Record<Register, number | null>>;
 export type ScanResult = {
-  siteId?: string; at?: string; values: Partial<Record<Register, number>>; photos: Partial<Record<Register, File>>; note: string;
+  siteId?: string; at?: string; stamp?: { at?: string; lat?: number; lng?: number; reference?: string; name?: string }; values: Partial<Record<Register, number>>; photos: Partial<Record<Register, File>>; note: string;
 };
 
 const LABEL: Record<Register, string> = { total: 'Total (4)', peak: 'Peak (5)', off_peak: 'Off-peak (6)' };
@@ -87,7 +87,7 @@ export default function MeterPhotoScan({ client, sites, prior, onApply }: {
     for (const s of scans) if (s.reg && !photos[s.reg]) photos[s.reg] = s.file;
     const st = scans.find(s => s.stamp.at || s.stamp.reference)?.stamp;
     const note = st ? `Photo stamp: ${[st.name, st.at?.replace('T', ' '), st.reference && 'Ref ' + st.reference, st.lat != null ? `GPS ${st.lat},${st.lng}` : ''].filter(Boolean).join(' · ')}` : '';
-    onApply({ siteId: site?.id, at: times[0], values, photos, note });
+    onApply({ siteId: site?.id, at: times[0], stamp: st ? { at: st.at, lat: st.lat, lng: st.lng, reference: st.reference, name: st.name } : undefined, values, photos, note });
   }
 
   const input = (capture: boolean) => (
