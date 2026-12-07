@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { Database, Download, Search } from 'lucide-react';
+import { Database, Download, Search, Upload, FileSpreadsheet } from 'lucide-react';
+import { readTable } from './CorporateImport';
 
 type Kind = 'latest' | 'high' | 'reasons' | 'hq' | 'rms';
 type Col = { key: string; label: string; num?: boolean; d?: number };
@@ -58,6 +59,40 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
   const [pick, setPick] = useState('');
   const [q, setQ] = useState('');
   const m = MASTERS[kind];
+  const [reload, setReload] = useState(0);
+  const [imp, setImp] = useState<{ kind: 'ok' | 'warn' | 'err' | 'info'; text: string } | null>(null);
+
+  /** Template: the region's sites with their current applied criterion, and blank columns for the new value. */
+  async function criteriaTemplate() {
+    const ExcelJS = (await import('exceljs')).default;
+    const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Criteria');
+    ws.columns = [{ header: 'Site ID', key: 's', width: 12 }, { header: 'Current criteria kWh', key: 'c', width: 20 }, { header: 'Basis', key: 'b', width: 14 },
+      { header: 'New criteria kWh', key: 'n', width: 18 }, { header: 'Effective month (yyyy-mm)', key: 'm', width: 24 }, { header: 'Reason', key: 'r', width: 36 }];
+    for (const r of rows) ws.addRow({ s: r.site_id, c: r.applied_criteria_kwh == null ? null : Math.round(Number(r.applied_criteria_kwh)), b: r.applied_basis });
+    ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } }; ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF164D43' } };
+    ws.views = [{ state: 'frozen', ySplit: 1 }]; ws.getColumn(1).font = { bold: true };
+    const blob = new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `HQ_Criteria_Import_${region.replace('Central-', 'C')}.xlsx`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  /** Import: rows with a New criteria kWh become the site's HQ locked criterion (top priority) — every change is logged. */
+  async function importCriteria(file: File) {
+    setImp({ kind: 'info', text: 'Reading ' + file.name + '…' });
+    try {
+      const raw = await readTable(file);
+      const key = (r: Record<string, unknown>, re: RegExp) => { const k = Object.keys(r).find(x => re.test(x.toLowerCase())); return k ? String(r[k] ?? '').trim() : ''; };
+      const list = raw.map(r => ({ site_id: key(r, /^site/), kwh: key(r, /^new/) || key(r, /criteria/), month: (key(r, /month/).match(/^\d{4}-\d{2}/)?.[0] ?? '') ? key(r, /month/).slice(0, 7) + '-01' : '', reason: key(r, /reason/) }))
+        .filter(r => r.site_id && r.kwh && Number(r.kwh) > 0 && rows.some(x => String(x.site_id) === r.site_id && Math.round(Number(x.applied_criteria_kwh ?? -1)) !== Math.round(Number(r.kwh))));
+      if (!list.length) { setImp({ kind: 'warn', text: 'No changed criteria found. Fill "New criteria kWh" for the sites to change.' }); return; }
+      if (!confirm(`Update the criterion for ${list.length} site(s) in ${region}? It becomes the HQ locked value used for high-bill checks and the reading form.`)) { setImp(null); return; }
+      const who = localStorage.getItem('mg_name') ?? sessionStorage.getItem('mg_name') ?? null;
+      const { data, error } = await client.rpc('mg_import_criteria', { rows: list, by_name: who });
+      if (error) throw error;
+      const res = (data ?? []) as { result: string }[];
+      const ok = res.filter(r => r.result === 'updated').length;
+      setImp({ kind: ok ? 'ok' : 'warn', text: `${ok} site criteria updated${res.length - ok ? `, ${res.length - ok} skipped (not in ${region} or missing values)` : ''}. Old and new values are logged.` });
+      setReload(x => x + 1);
+    } catch (e) { setImp({ kind: 'err', text: 'Import failed: ' + (e instanceof Error ? e.message : String(e)) }); }
+  }
 
   useEffect(() => {
     let live = true; setBusy(true); setErr(''); setRows([]); setPick(''); setQ('');
@@ -71,7 +106,7 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
       if (live) { setRows(all); setBusy(false); if (kind === 'high') setPick(String(all.map(r => r.bill_month).sort().pop() ?? '')); }
     })();
     return () => { live = false; };
-  }, [client, region, kind, m]);
+  }, [client, region, kind, m, reload]);
 
   const options = useMemo(() => { const c = new Map<string, number>(); for (const r of rows) { const k = String(r[m.filter] ?? '—'); c.set(k, (c.get(k) ?? 0) + 1); } return [...c].sort((a, b) => kind === 'high' ? b[0].localeCompare(a[0]) : b[1] - a[1]); }, [rows, m, kind]);
   const shown = useMemo(() => rows.filter(r => (!pick || String(r[m.filter] ?? '—') === pick) && (!q || String(r.site_id).includes(q.trim()) || String(r.grid ?? '').toLowerCase().includes(q.trim().toLowerCase()))), [rows, pick, q, m]);
@@ -100,8 +135,14 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
     </div>
     <div className="mg-due-tools">
       <label className="mg-masters-search"><Search size={15} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Site ID or grid" /></label>
+      {kind === 'hq' && <>
+        <button type="button" className="photo-btn" disabled={!rows.length} onClick={() => void criteriaTemplate()}><FileSpreadsheet size={16} /> Criteria template</button>
+        <label className="photo-btn" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}><Upload size={16} /> Import criteria
+          <input type="file" accept=".xlsx,.csv" hidden onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importCriteria(f); }} /></label>
+      </>}
       <button type="button" className="primary" disabled={!shown.length} onClick={() => void exportXlsx()}><Download size={16} /> Export Excel ({shown.length.toLocaleString()})</button>
     </div>
+    {imp && <div className={'mg-bill-note ' + imp.kind} onClick={() => setImp(null)}>{imp.text}</div>}
     {err && <div className="mg-bill-note err">{err}</div>}
     <div className="table-wrap"><table className="mg-bill-table"><thead><tr>{m.cols.map(c => <th key={c.key}>{c.label}</th>)}</tr></thead>
       <tbody>{busy ? <tr><td colSpan={m.cols.length} className="mg-bill-empty-row">Loading…</td></tr>

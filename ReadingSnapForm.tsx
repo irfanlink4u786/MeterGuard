@@ -63,8 +63,12 @@ export default function ReadingSnapForm(p: {
     return '';
   }
 
-  async function snap(r: Register, file: File | null) {
+  const [fromGallery, setFromGallery] = useState<Partial<Record<Register, boolean>>>({});
+  const galleryNoStamp = REG.some(R => fromGallery[R.key]) && !p.stamp?.at;
+  async function snap(r: Register, file: File | null, gallery = false) {
     if (!file) return;
+    setFromGallery(x => ({ ...x, [r]: gallery }));
+    if (gallery && !p.stamp?.at) p.setDate('');
     p.setPhoto(r, file); p.setEdited(p.edited.filter(x => x !== r));
     put(r, { busy: true, note: 'Reading the meter…', warn: false, lcd: null });
     try {
@@ -95,7 +99,7 @@ export default function ReadingSnapForm(p: {
   const t = num('total'), pk = num('peak'), op = num('off_peak');
   const sumOk = t != null && pk != null && op != null ? Math.abs(t - pk - op) <= 1.5 : null;
   const since = p.last?.total != null && t != null ? (() => {
-    const days = (Date.parse(p.date + ':00+05:00') - Date.parse(p.last!.at)) / 86400000;
+    const days = !p.date ? 0 : (Date.parse(p.date + ':00+05:00') - Date.parse(p.last!.at)) / 86400000;
     return days > 0 ? { units: t - p.last!.total!, days, perDay: (t - p.last!.total!) / days } : null;
   })() : null;
   const critDay = site?.monthly_limit ? site.monthly_limit / 30 : null;
@@ -128,7 +132,7 @@ export default function ReadingSnapForm(p: {
             <label className="rf-cam">{s.busy ? <Loader2 size={16} className="spin" /> : has ? <RotateCcw size={15} /> : <Camera size={16} />}{has ? 'Retake' : 'Snap'}
               <input type="file" accept="image/*" capture="environment" hidden disabled={s.busy || p.busy} onChange={e => { void snap(R.key, e.target.files?.[0] ?? null); e.target.value = ''; }} /></label>
             <label className="rf-gal" title="Choose from gallery"><ImageIcon size={16} /><span>Gallery</span>
-              <input type="file" accept="image/*" hidden disabled={s.busy || p.busy} onChange={e => { void snap(R.key, e.target.files?.[0] ?? null); e.target.value = ''; }} /></label>
+              <input type="file" accept="image/*" hidden disabled={s.busy || p.busy} onChange={e => { void snap(R.key, e.target.files?.[0] ?? null, true); e.target.value = ''; }} /></label>
           </div>
           {(s.lcd || urls[R.key]) && <img src={s.lcd || urls[R.key]} alt={`${R.label} display`} className="rf-lcd" />}
           {s.busy && <small className="rf-note"><Loader2 size={13} className="spin" /> Reading the meter…</small>}
@@ -148,7 +152,7 @@ export default function ReadingSnapForm(p: {
       {since && since.units < 0 && <span className="bad">Total is lower than the last reading — check the Total photo</span>}
     </section>}
 
-    {site && <BillingKpis bill={p.bill} visits={p.visits} current={t != null ? { at: new Date(p.date + ':00+05:00').toISOString(), total: t } : null} critDay={critDay} history={history} />}
+    {site && <BillingKpis bill={p.bill} visits={p.visits} current={t != null && p.date ? { at: new Date(p.date + ':00+05:00').toISOString(), total: t } : null} critDay={critDay} history={history} />}
 
     {REG.some(R => p.photos[R.key]) && <section className="rf-evidence">
       <span className="rf-lbl">Evidence {REG.filter(R => p.photos[R.key]).length}/3</span>
@@ -159,10 +163,16 @@ export default function ReadingSnapForm(p: {
       {p.stamp && (p.stamp.at || p.stamp.lat != null) && <small className="rf-ev-stamp">{[p.stamp.name, p.stamp.at && fmtAt(p.stamp.at), p.stamp.reference && 'Ref ' + p.stamp.reference, p.stamp.lat != null && `GPS ${p.stamp.lat}, ${p.stamp.lng}`].filter(Boolean).join(' · ')}</small>}
     </section>}
 
-    <section className="rf-block rf-row">
-      <span className="rf-lbl">Visit time</span>
-      <b>{fmtAt(p.date)}</b><small>{p.stamp?.at ? 'from photo' : 'phone time'}</small>
-    </section>
+    {galleryNoStamp
+      ? <section className="rf-block rf-when">
+          <span className="rf-lbl">Visit date &amp; time <i className="required">*</i></span>
+          <input type="datetime-local" required value={p.date} max={new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 16)} onChange={e => p.setDate(e.target.value)} />
+          <small>Gallery photo without a time stamp — select when the meter was read.</small>
+        </section>
+      : <section className="rf-block rf-row">
+          <span className="rf-lbl">Visit time</span>
+          <b>{p.date ? fmtAt(p.date) : '—'}</b><small>{p.stamp?.at ? 'from photo' : 'phone time'}</small>
+        </section>}
 
     <section className="rf-block">
       <span className="rf-lbl">CP theft observed? <i className="required">*</i></span>

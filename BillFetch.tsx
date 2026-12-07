@@ -23,6 +23,15 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [siteDisco, setSiteDisco] = useState<Map<string, string>>(() => new Map());
   const [ext, setExt] = useState<string | null>(null);
+  // The add-on answers a ping; keep asking until it does (the page can load before the add-on is ready).
+  useEffect(() => {
+    if (ext) return;
+    const ping = () => window.postMessage({ source: 'mg-app', type: 'ping' }, location.origin);
+    ping(); const t = setInterval(ping, 1500);
+    const onVis = () => { if (document.visibilityState === 'visible') ping(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
+  }, [ext]);
   const [state, setState] = useState<Record<string, State>>({});
   const [running, setRunning] = useState(false);
   const [onlyDue, setOnlyDue] = useState(true);

@@ -508,7 +508,7 @@ export default function App(){
      useEffect(()=>{if(draftReady)void savePhoto('peak',peakPhoto)},[draftReady,peakPhoto]);
      useEffect(()=>{if(draftReady)void savePhoto('off_peak',offPeakPhoto)},[draftReady,offPeakPhoto]);
      useEffect(()=>{if(draftReady)void savePhoto('total',totalPhoto)},[draftReady,totalPhoto]);
-     const openForm=()=>{if(!peak&&!offPeak&&!totalRegister&&!scanMeta)setDate(pstNow());setModal(true)};
+     const openForm=()=>{if((!peak&&!offPeak&&!totalRegister&&!scanMeta)||!date)setDate(pstNow());setModal(true)};
      const priorFor=(siteId:string)=>{const r=readings.filter(x=>x.site_id===siteId&&!String(x.id).startsWith('bill-')).sort((a,b)=>Date.parse(b.reading_at)-Date.parse(a.reading_at))[0];if(r)return{total:r.total_register==null?null:Number(r.total_register),peak:Number(r.peak),off_peak:Number(r.off_peak)};const c=cycles.filter(x=>x.site_id===siteId&&x.baseline_total!=null).sort((a,b)=>Date.parse(b.reading_date??b.billing_month)-Date.parse(a.reading_date??a.billing_month))[0];return c?{total:Number(c.baseline_total),peak:c.baseline_peak==null?null:Number(c.baseline_peak),off_peak:c.baseline_offpeak==null?null:Number(c.baseline_offpeak)}:{}};
      async function submit(e:React.FormEvent){
 
@@ -516,7 +516,7 @@ export default function App(){
 
       if(!supabase||!session||!selectedSite||!peakPhoto||!offPeakPhoto||!totalPhoto||!identified||!identityName.trim()||!/^03\d{9}$/.test(identityMobile.trim()))return setMessage('Select the site and snap all three registers: 4 Total, 5 Peak, 6 Off-peak.');
 
-      if(cpTheft!=='yes'&&cpTheft!=='no')return setMessage('Please select Yes or No for CP Theft Observed.');
+      if(!date||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(date))return setMessage('Select the visit date and time — needed for gallery photos without a time stamp.');if(cpTheft!=='yes'&&cpTheft!=='no')return setMessage('Please select Yes or No for CP Theft Observed.');
      const p=Number(peak),o=Number(offPeak),t=Number(totalRegister);
 
       if(![p,o,t].every(Number.isFinite)||[p,o,t].some(x=>x<0)||!peak||!offPeak||!totalRegister)return setMessage('A register value is missing — tap Edit on that snapshot and type it from the photo.');
