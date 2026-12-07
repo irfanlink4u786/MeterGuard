@@ -10,7 +10,7 @@ export const CATEGORIES = ['As per Actual', 'High Billing'] as const;
 export const SUBS = ['CP theft by owner', 'Network expansion', 'Not identified yet', 'Meter faulty', 'Excessive units charged', 'Other'] as const;
 /** Which major category each reason belongs to. */
 export const isActual = (sub: string) => (['CP theft by owner', 'Network expansion', 'Not identified yet'] as string[]).includes(sub);
-export const FAULTS = ['Meter burnt', 'Direct connection', 'Meter display faulty'] as const;
+export const FAULTS = ['Meter burnt', 'Direct connection', 'Meter display faulty', 'CP Meter OK'] as const;
 export const STATUSES = ['Pending finding', 'Finding given', 'Field verification', 'Action taken', 'Closed'] as const;
 const FLAG = 1.10; // billed above criteria + 10%
 
@@ -217,7 +217,7 @@ async function exportExcel(region: string, month: string, rows: SiteMonth[], fma
   help.getColumn(1).width = 30; help.getColumn(2).width = 90;
   [['Grey columns', 'Filled by Meter Guard. Do not change.'], ['Category', 'As per Actual = DISCO billed exactly what the meter shows. High Billing = bill does not match real consumption.'],
    ['As per Actual → CP theft by owner', 'Meter is correct; owner is taking power from the CP connection.'], ['As per Actual → Network expansion', 'No theft; load increased (new technology, rectifiers, AC). Criteria revision needed.'],
-   ['As per Actual → Not identified yet', 'Billed as per meter but cause not found; field visit needed.'], ['High Billing → Meter faulty', 'Choose Meter Fault Type: Meter burnt, Direct connection or Meter display faulty.'],
+   ['As per Actual → Not identified yet', 'Billed as per meter but cause not found; field visit needed.'], ['High Billing → Meter faulty', 'Choose Meter Fault Type: Meter burnt, Direct connection or Meter display faulty.'], ['Meter Fault Type → CP Meter OK', 'CP meter checked on site and found working correctly. Use with any Reason except Meter faulty.'],
    ['High Billing → Excessive units charged', 'Meter reading on site differs from the reading the DISCO billed.'],
    ['High Billing → Other', 'Anything else. Finding Remarks required.'], ['Import', 'Upload this same file in Meter Guard → Import & Export RCA → Import findings.']].forEach((r, i) => { help.getCell(i + 1, 1).value = r[0]; help.getCell(i + 1, 1).font = { bold: true }; help.getCell(i + 1, 2).value = r[1]; help.getCell(i + 1, 2).alignment = { wrapText: true }; });
   const buf = await wb.xlsx.writeBuffer();
@@ -267,6 +267,7 @@ export function HighBillReview({ client, hb, region }: { client: SupabaseClient;
         if (sub && !remarks) return bad('Finding Remarks are required.');
         if (sub === 'Meter faulty' && !fault) return bad('Choose a Meter Fault Type for Meter faulty.');
         if (fault === undefined) return bad('Meter Fault Type is not in the list.');
+        if (sub === 'Meter faulty' && fault === 'CP Meter OK') return bad('CP Meter OK cannot be used with Reason Meter faulty — choose the fault, or change the Reason.');
         const old = fmap.get(id + '|' + m);
         recs.push({
           site_id: id, billing_month: m + '-01', sub_region: region, grid: s?.grid ?? old?.grid ?? null, team_leader: s?.tl ?? old?.team_leader ?? null,
