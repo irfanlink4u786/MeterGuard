@@ -504,3 +504,13 @@ th{background:#f4f8f6;color:#46695c}
 @media(max-width:600px){.mg-scan-row{grid-template-columns:1fr}}
 @media(max-width:760px){.mg-hero{display:none!important}}
 @media(max-width:760px){.mg-reading-panel .mg-section-title{display:none}.header-right .live-dot{display:none}}
+.mg-wc-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+.mg-wc-t{min-width:0}
+@media (max-width:520px){
+ .mg-welcome-card{padding:14px 8px}
+ .mg-wc-tiles{gap:4px}
+ .mg-wc-t{padding:5px 1px;border-radius:8px}
+ .mg-wc-t b{font-size:15px}
+ .mg-wc-t i{font-size:9px;white-space:normal;line-height:1.15;text-align:center;letter-spacing:0}
+ .mg-wc-foot,.mg-welcome-card small{font-size:11px;line-height:1.35}
+}
