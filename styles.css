@@ -607,3 +607,7 @@ th{background:#f4f8f6;color:#46695c}
 .rf-kpi.k1.ref{background:#f8fafc;border-top-style:dashed}
 .rf-kpi.k1.ref b{color:#64748b}
 .rf-kpi.k1.ref small{color:#b45309;font-weight:700}
+.mg-acct-in{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.mg-acct-in input{width:170px;height:34px;border:1px solid #f59e0b;border-radius:8px;padding:0 8px;font-size:13px;background:#fffbeb;margin:0}
+.mg-acct-in select{height:34px;border:1px solid #cfdcd5;border-radius:8px;font-size:12px;margin:0}
+.mg-acct-in small.bad{color:#b91c1c;font-weight:700;width:100%}

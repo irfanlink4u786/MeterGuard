@@ -68,7 +68,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   const rows = useMemo(() => {
     const now = Date.now(), acc = new Map(accounts.map(a => [a.site_id, a]));
     const last = new Map<string, BillCycle>();
-    for (const c of [...cycles, ...fresh]) { if (!c.reading_date) continue; const p = last.get(c.site_id); if (!p || Date.parse(c.reading_date) > Date.parse(p.reading_date!)) last.set(c.site_id, c); }
+    for (const c of [...cycles.filter(c => c.bill_pdf_path), ...fresh]) { if (!c.reading_date) continue; const p = last.get(c.site_id); if (!p || Date.parse(c.reading_date) > Date.parse(p.reading_date!)) last.set(c.site_id, c); }
     return sites.map(s => {
       const a = acc.get(s.id), c = last.get(s.id);
       const d = (a?.disco || siteDisco.get(s.id) || regionDisco || '').toUpperCase();
@@ -88,9 +88,24 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
 
   const fetchable = (r: Row) => WEB_DISCOS.has(r.disco) && (r.disco === 'LESCO' ? !!(r.consumer || r.ref) : !!r.ref);
   const discos = useMemo(() => [...new Set(rows.filter(fetchable).map(r => r.disco))].sort(), [rows]);
-  const queue = useMemo(() => rows.filter(r => fetchable(r) && (!onlyDue || r.missing > 0 || (state[r.site.id] && !['saved', 'same', 'pending'].includes(state[r.site.id]!.status))) && (disco === 'all' || r.disco === disco)), [rows, onlyDue, disco, state]);
+  const queue = useMemo(() => rows.filter(r => (fetchable(r) || (r.disco !== 'SUB-METER' && !r.ref && !r.consumer)) && (!onlyDue || r.missing > 0 || (state[r.site.id] && !['saved', 'same', 'pending'].includes(state[r.site.id]!.status))) && (disco === 'all' || r.disco === disco)), [rows, onlyDue, disco, state]);
   const noAccount = rows.filter(r => !fetchable(r)).length;
   useEffect(() => { queueRef.current = queue; }, [queue]);
+  const [acctInput, setAcctInput] = useState<Record<string, string>>({});
+  const [acctMsg, setAcctMsg] = useState<Record<string, string>>({});
+  const [acctDisco, setAcctDisco] = useState<Record<string, string>>({});
+  /** Saves a site's 14-digit reference or LESCO consumer ID so its bill can be fetched. */
+  async function saveAccount(r: Row) {
+    const raw = (acctInput[r.site.id] ?? '').replace(/[^\dA-Za-z]/g, '').toUpperCase();
+    const ref = raw.match(/^(\d{14})([UR])?$/), cons = raw.match(/^\d{7,10}$/);
+    if (!ref && !cons) { setAcctMsg(m => ({ ...m, [r.site.id]: 'Enter the 14-digit reference no. (e.g. 27111661135205) or the consumer ID' })); return; }
+    const row = { site_id: r.site.id, reference_no: ref ? ref[1] : null, ru: ref?.[2] ?? 'U', consumer_id: cons ? raw : null, disco: WEB_DISCOS.has(r.disco) ? r.disco : (acctDisco[r.site.id] || regionDisco || null) };
+    if (!row.disco) { setAcctMsg(m => ({ ...m, [r.site.id]: 'Choose the DISCO' })); return; }
+    const { error } = await client.from('meter_site_accounts').upsert(row, { onConflict: 'site_id' });
+    if (error) { setAcctMsg(m => ({ ...m, [r.site.id]: 'Not saved: ' + error.message })); return; }
+    setAccounts(a => [...a.filter(x => x.site_id !== r.site.id), row as unknown as Account]);
+    setAcctMsg(m => ({ ...m, [r.site.id]: '' }));
+  }
   const setRow = (id: string, s: Partial<State>) => setState(m => ({ ...m, [id]: { ...(m[id] ?? { status: 'pending', text: '' }), ...s } as State }));
   const stateRef = useRef(state); useEffect(() => { stateRef.current = state; }, [state]);
 
@@ -102,7 +117,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   function next() {
     if (!runningRef.current) return;
     const done = new Set(['saved', 'same', 'review', 'error', 'skipped']);
-    const r = queueRef.current.find(x => !done.has(stateRef.current[x.site.id]?.status ?? '') && x.site.id !== currentRef.current);
+    const r = queueRef.current.find(x => fetchable(x) && !done.has(stateRef.current[x.site.id]?.status ?? '') && x.site.id !== currentRef.current);
     if (r) setTimeout(() => open(r), 600); else { runningRef.current = false; setRunning(false); currentRef.current = null; setCurrent(null); }
   }
 
@@ -216,12 +231,16 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
         return <tr key={r.site.id} className={current === r.site.id ? 'mg-fetch-current' : ''}>
           <td><b>{r.site.site_code}</b><small>{r.site.grid ?? ''}</small></td>
           <td>{r.disco}</td>
-          <td>{r.ref ?? '—'}<small>{r.consumer ? 'Cust ' + r.consumer : ''}{r.ref ? ' · ' + r.ru : ''}</small></td>
-          <td>{monthLabel(r.lastMonth)}</td>
-          <td>{r.dueMonth ? monthLabel(r.dueMonth) : r.lastMonth ? 'Not yet' : 'First bill'}{r.missing > 1 && <small>{r.missing} bills behind</small>}</td>
+          <td>{fetchable(r) ? <>{r.ref ?? '—'}<small>{r.consumer ? 'Cust ' + r.consumer : ''}{r.ref ? ' · ' + r.ru : ''}</small></>
+            : <div className="mg-acct-in"><input placeholder="14-digit reference no." value={acctInput[r.site.id] ?? ''} onChange={e => setAcctInput(m => ({ ...m, [r.site.id]: e.target.value }))} onKeyDown={e => { if (e.key === 'Enter') void saveAccount(r); }} />
+                <button type="button" className="photo-btn" onClick={() => void saveAccount(r)}>Save</button>
+                {!WEB_DISCOS.has(r.disco) && <select value={acctDisco[r.site.id] ?? regionDisco ?? ''} onChange={e => setAcctDisco(m => ({ ...m, [r.site.id]: e.target.value }))}><option value="">DISCO…</option>{[...WEB_DISCOS].map(d => <option key={d}>{d}</option>)}</select>}
+                {acctMsg[r.site.id] && <small className="bad">{acctMsg[r.site.id]}</small>}</div>}</td>
+          <td>{r.lastMonth ? monthLabel(r.lastMonth) : '— no PDF'}</td>
+          <td>{r.dueMonth ? monthLabel(r.dueMonth) : r.lastMonth ? 'Not yet' : 'No bill PDF yet'}{r.missing > 1 && <small>{r.missing} bills behind</small>}</td>
           <td><span className={'mg-due-tag ' + ({ saved: 'ok', same: 'due', review: 'overdue', error: 'overdue' } as Record<string, string>)[s?.status ?? ''] }>{label[s?.status ?? 'pending']}</span>{s?.text && <small>{s.text}</small>}</td>
           <td>{s?.file && s.status !== 'saved' ? <button type="button" className="photo-btn" onClick={() => download(r)}><Download size={14} /> PDF</button>
-            : <button type="button" className="photo-btn" disabled={!ext || running} onClick={() => open(r)}><Globe size={14} /> Fetch</button>}</td>
+            : <button type="button" className="photo-btn" disabled={!ext || running || !fetchable(r)} title={fetchable(r) ? '' : 'Enter the reference no. first'} onClick={() => open(r)}><Globe size={14} /> Fetch</button>}</td>
         </tr>;
       })}
         {!queue.length && <tr><td colSpan={7} className="mg-bill-empty-row">{onlyDue ? 'No bills due right now.' : 'No sites with a reference number.'}</td></tr>}</tbody></table></div>
