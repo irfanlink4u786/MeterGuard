@@ -528,7 +528,7 @@ export default function App(){
 
       if(previous&&new Date(pstToIso(date)).getTime()<=new Date(previous.reading_at).getTime())return setMessage('Visit time must be later than the previous visit ('+new Date(previous.reading_at).toLocaleString('en-GB',{timeZone:'Asia/Karachi',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})+').');
       // Total is the reliable register. Peak/Off-peak are only compared when the previous visit's registers were consistent (each ≤ its Total).
-      {const billAt=selectedBill?.reading_date?Date.parse(selectedBill.reading_date):-Infinity;const inCycle=previous&&Date.parse(previous.reading_at)>billAt?previous:null;const prevOk=inCycle&&inCycle.total_register!=null&&Number(inCycle.peak)<=Number(inCycle.total_register)+1&&Number(inCycle.off_peak)<=Number(inCycle.total_register)+1;
+      {const billAt=selectedBill?.reading_date&&selectedBill.bill_pdf_path?Date.parse(selectedBill.reading_date):-Infinity;const inCycle=previous&&Date.parse(previous.reading_at)>billAt?previous:null;const prevOk=inCycle&&inCycle.total_register!=null&&Number(inCycle.peak)<=Number(inCycle.total_register)+1&&Number(inCycle.off_peak)<=Number(inCycle.total_register)+1;
       if(inCycle&&inCycle.total_register!=null&&t<Number(inCycle.total_register))return setMessage(`Total ${nf(t,2)} is lower than the previous visit's Total ${nf(Number(inCycle.total_register),2)} — check the Total photo.`);
       if(inCycle&&prevOk&&(p<Number(inCycle.peak)||o<Number(inCycle.off_peak)))return setMessage('Peak or Off-peak is lower than the previous visit — check the registers are not swapped.');}
 
@@ -544,7 +544,7 @@ export default function App(){
      if(latest?.total_register!=null&&Math.abs(t-Number(latest.total_register))<0.005)return setMessage('Duplicate Total kWh blocked: the latest saved total meter reading is unchanged.');
      if(latest&&new Date(pstToIso(date)).getTime()<=new Date(latest.reading_at).getTime())return setMessage('Visit time must be later than the latest saved reading.');
       if(new Date(pstToIso(date)).getTime()>Date.now()+300000)return setMessage('Visit date cannot be in the future.');
-      if(selectedBill&&selectedBill.reading_date&&new Date(pstToIso(date)).getTime()>Date.parse(selectedBill.reading_date)&&t<Number(selectedBill.baseline_total))return setMessage(`Total register ${nf(t,2)} is lower than the bill reading ${nf(Number(selectedBill.baseline_total),2)} kWh. Check the reading; a replaced meter needs administrative review.`);
+      if(selectedBill&&selectedBill.bill_pdf_path&&selectedBill.reading_date&&new Date(pstToIso(date)).getTime()>Date.parse(selectedBill.reading_date)&&t<Number(selectedBill.baseline_total))return setMessage(`Total register ${nf(t,2)} is lower than the bill reading ${nf(Number(selectedBill.baseline_total),2)} kWh. Check the reading; a replaced meter needs administrative review.`);
 
       setBusy(true);
 
