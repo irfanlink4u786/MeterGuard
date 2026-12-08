@@ -175,6 +175,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved, upl
       const { error } = await client.from('meter_site_accounts').upsert(merged, { onConflict: 'site_id' });
       if (!error) setAccounts(list => [...list.filter(a => a.site_id !== target.id), merged]);
     }
+    window.dispatchEvent(new CustomEvent('mg-bill-saved', { detail: { site_id: target.id, billing_month: f.month + '-01', reading_date: readingAt.toISOString() } }));
     return `${monthLabel(f.month)} bill read ${pkt(readingAt.toISOString())}, total register ${nf(total, 2)} kWh`;
   }
 

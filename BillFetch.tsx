@@ -57,11 +57,18 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     return () => { live = false; };
   }, [client]);
 
+  // Bills saved since the page loaded (Bulk Upload, Fetch, Save-this-bill) count straight away.
+  const [fresh, setFresh] = useState<BillCycle[]>([]);
+  useEffect(() => {
+    const on = (e: Event) => { const d = (e as CustomEvent).detail as BillCycle; if (d?.site_id && d.reading_date) setFresh(x => [...x, d]); };
+    window.addEventListener('mg-bill-saved', on);
+    return () => window.removeEventListener('mg-bill-saved', on);
+  }, []);
   // Every site with its DISCO account and the latest bill that should be out by today.
   const rows = useMemo(() => {
     const now = Date.now(), acc = new Map(accounts.map(a => [a.site_id, a]));
     const last = new Map<string, BillCycle>();
-    for (const c of cycles) { if (!c.reading_date) continue; const p = last.get(c.site_id); if (!p || Date.parse(c.reading_date) > Date.parse(p.reading_date!)) last.set(c.site_id, c); }
+    for (const c of [...cycles, ...fresh]) { if (!c.reading_date) continue; const p = last.get(c.site_id); if (!p || Date.parse(c.reading_date) > Date.parse(p.reading_date!)) last.set(c.site_id, c); }
     return sites.map(s => {
       const a = acc.get(s.id), c = last.get(s.id);
       const d = (a?.disco || siteDisco.get(s.id) || regionDisco || '').toUpperCase();
@@ -77,11 +84,11 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       const ref = a?.reference_no && a.reference_no.length === 14 ? a.reference_no : null;
       return { site: s, disco: d, ref, consumer: a?.consumer_id ?? null, ru: (a?.ru || 'U').toUpperCase(), lastMonth: c?.billing_month ?? null, dueMonth, missing: c ? missing : 1 } as Row;
     }).sort((x, y) => y.missing - x.missing || x.site.site_code.localeCompare(y.site.site_code, undefined, { numeric: true }));
-  }, [sites, cycles, accounts, siteDisco, regionDisco]);
+  }, [sites, cycles, fresh, accounts, siteDisco, regionDisco]);
 
   const fetchable = (r: Row) => WEB_DISCOS.has(r.disco) && (r.disco === 'LESCO' ? !!(r.consumer || r.ref) : !!r.ref);
   const discos = useMemo(() => [...new Set(rows.filter(fetchable).map(r => r.disco))].sort(), [rows]);
-  const queue = useMemo(() => rows.filter(r => fetchable(r) && (!onlyDue || r.missing > 0 || state[r.site.id]) && (disco === 'all' || r.disco === disco)), [rows, onlyDue, disco, state]);
+  const queue = useMemo(() => rows.filter(r => fetchable(r) && (!onlyDue || r.missing > 0 || (state[r.site.id] && !['saved', 'same', 'pending'].includes(state[r.site.id]!.status))) && (disco === 'all' || r.disco === disco)), [rows, onlyDue, disco, state]);
   const noAccount = rows.filter(r => !fetchable(r)).length;
   useEffect(() => { queueRef.current = queue; }, [queue]);
   const setRow = (id: string, s: Partial<State>) => setState(m => ({ ...m, [id]: { ...(m[id] ?? { status: 'pending', text: '' }), ...s } as State }));
@@ -127,6 +134,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
         consumer_id: bill.reference?.trim() || r.ref, bill_pdf_path: path, bill_pdf_page: 1,
       }, { onConflict: 'site_id,billing_month' });
       if (res.error) { await client.storage.from('meter-bills').remove([path]); throw Error(res.error.message); }
+      window.dispatchEvent(new CustomEvent('mg-bill-saved', { detail: { site_id: r.site.id, billing_month: month + '-01', reading_date: readingAt } }));
       if (bill.history?.length) await client.from('meter_bill_history_lines').upsert(bill.history.map(h => ({ site_id: r.site.id, month: h.month + '-01', kwh: h.kwh, mdi: h.mdi, bill_amount: h.bill, payment: h.payment, from_bill_month: month + '-01', updated_at: new Date().toISOString() })), { onConflict: 'site_id,month' });
       setRow(r.site.id, { status: 'saved', month, text: `${monthLabel(month)} bill saved: read ${bill.readingDate}, total register ${nf(bill.total, 2)}, ${nf(bill.units)} units${bill.history?.length ? `, ${bill.history.length}-month history` : ''}. Reading date master updated (next reading ~${bill.readingDate!.slice(8)} of next month).` });
       onSaved();
@@ -177,7 +185,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
 
   const start = () => { runningRef.current = true; setRunning(true); currentRef.current = null; next(); };
   const stop = () => { runningRef.current = false; setRunning(false); };
-  const count = (s: Status) => queue.filter(r => state[r.site.id]?.status === s).length;
+  const count = (s: Status) => (s === 'saved' ? rows : queue).filter(r => state[r.site.id]?.status === s).length;
   const download = (r: Row) => { const f = state[r.site.id]?.file; if (!f) return; const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = `Bill_${r.site.site_code}_${state[r.site.id]?.month ?? 'latest'}.pdf`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
 
   return <section className="mg-reading-panel mg-fetch">
