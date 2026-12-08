@@ -204,9 +204,10 @@ function BillingKpis({ bill, visits, current, critDay, history }: {
   const latest = v2 ?? v1;
   const mf = bill?.mf || 1;
   // Starting point rule: only a bill PDF read within 35 days before the latest visit. Otherwise it is reference only.
-  const ageDays = bill && latest ? (Date.parse(latest.at) - Date.parse(bill.at)) / 864e5 : null;
-  const refOnly = !!bill && (!bill.hasPdf || (ageDays != null && ageDays > 35));
-  const refWhy = !bill ? '' : !bill.hasPdf ? 'no bill PDF' : `${Math.round(ageDays ?? 0)} days old`;
+  // Rule: the bill is the starting point only when its PDF is on file and the 1st visit is within 28 days of it.
+  const ageDays = bill && v1 ? (Date.parse(v1.at) - Date.parse(bill.at)) / 864e5 : null;
+  const refOnly = !!bill && (!bill.hasPdf || (ageDays != null && ageDays > 28));
+  const refWhy = !bill ? '' : !bill.hasPdf ? 'no bill PDF' : `1st visit ${Math.round(ageDays ?? 0)} days after bill`;
   const start = bill && !refOnly ? { at: bill.at, total: bill.total } : (v2 ? v1 : null);
   const end = start === v1 ? v2 : latest;
   const units = start && end ? (end.total - start.total) * mf : null;

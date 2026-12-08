@@ -66,7 +66,10 @@ export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle 
   // another noted reading, and the forecast rolls forward to the next reading on the same day of the month.
   // Bill is a starting point only when its PDF is on file and it is not past its next reading date; otherwise reference only.
   const noPdf = hasBill && !cycle!.bill_pdf_path;
-  const stale = hasBill && ((latest != null && nextAt != null && nextAt < Date.parse(latest.reading_at)) || (noPdf && latest != null));
+  // Rule: a bill starts the cycle only with its PDF on file and a 1st visit within 28 days; otherwise it is reference only
+  // and the visits are taken in time order.
+  const lateFirst = hasBill && v1 != null && Date.parse(v1.reading_at) - r0At! > 28 * 24 * H;
+  const stale = hasBill && ((latest != null && nextAt != null && nextAt < Date.parse(latest.reading_at)) || (noPdf && latest != null) || lateFirst);
   if (stale) { const d = new Date(r0At! + 5 * H).getUTCDate(); nextAt = nextOnDay(rd?.day ?? d, Math.max(Date.parse(latest!.reading_at), now - 2 * 24 * H)); prevAt = nextAt != null ? monthBefore(nextAt) : null; }
   const nextEstimated = !hasBill || stale || !cycle!.next_reading_date;
   let rate: number | null = null, rateBasis = '', usedSoFar: number | null = null, invalid = false, invalidNote = '';
@@ -110,7 +113,7 @@ export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle 
   const flagged = tone === 'high' || tone === 'disco' || tone === 'watch';
   const s1: Step = start && !hasBill
     ? { label: 'NOTED READING', date: day(start.reading_at), big: n2(Number(start.total_register)), line1: 'starting point', line2: 'no bill needed', done: true }
-    : hasBill ? { label: stale ? 'LAST BILL · REFERENCE' : 'LAST BILL', date: day(cycle!.reading_date!), big: n2(r0!), line1: stale ? (noPdf ? 'no bill PDF — reference only' : 'old bill — reference only') : 'kWh on the bill' + (mf !== 1 ? ` · MF ${mf}` : ''), line2: lastBilled != null ? 'billed ' + n0(lastBilled) : 'bill reading', done: true, ink: stale ? '#8a4b00' : '#0b6851' }
+    : hasBill ? { label: stale ? 'LAST BILL · REFERENCE' : 'LAST BILL', date: day(cycle!.reading_date!), big: n2(r0!), line1: stale ? (noPdf ? 'no bill PDF — reference only' : lateFirst ? '1st visit after 28 days — reference' : 'old bill — reference only') : 'kWh on the bill' + (mf !== 1 ? ` · MF ${mf}` : ''), line2: lastBilled != null ? 'billed ' + n0(lastBilled) : 'bill reading', done: true, ink: stale ? '#8a4b00' : '#0b6851' }
     : { label: 'LAST BILL', date: '—', big: 'Upload', line1: 'no bill yet', line2: 'Bills page', done: false, ink: '#7a4300' };
   const visitStep = (label: string, v: ReconReading | null, prevAt: number | null, prevVal: number | null): Step => {
     if (!v) return { label, date: '', big: '', line1: '', line2: '', done: false };
