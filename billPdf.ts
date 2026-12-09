@@ -579,7 +579,9 @@ export async function openBillPdf(file: File, onProgress?: (message: string) => 
       const cx = c.getContext('2d', { willReadFrequently: true })!; cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height);
       await pg.render({ canvasContext: cx, viewport: vp }).promise;
       const { readStampAnywhere } = await import('./meterPhoto');
-      const st = await readStampAnywhere(c);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const st = await Promise.race([readStampAnywhere(c), new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 15000); })]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+      if (!st) { onProgress?.('Photo timestamp unavailable; using printed reading date.'); return r; }
       if (!st.at) return r;
       const day = st.at.slice(0, 10), diff = (Date.parse(day) - Date.parse(r.readingDate)) / 864e5;
       if (diff < -3 || diff > 7) return r;
