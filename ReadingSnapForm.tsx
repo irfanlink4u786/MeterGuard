@@ -222,6 +222,12 @@ function BillingKpis({ bill, visits, current, critDay, history }: {
   const change = forecast != null && avg3 ? (forecast - avg3) / avg3 * 100 : null;
   const crit = critDay != null ? critDay * 30 : null;
   const k = (v: number | null | undefined, d = 0) => v == null ? '—' : nf(v, d);
+  const beforeDays = bill && v1 ? (Date.parse(v1.at)-Date.parse(bill.at))/864e5 : 0;
+  const afterDays = v1 && v2 ? (Date.parse(v2.at)-Date.parse(v1.at))/864e5 : 0;
+  const before = bill && !refOnly && v1 && beforeDays>0 && v1.total>=bill.total ? (v1.total-bill.total)*mf/beforeDays : null;
+  const afterRate = v1 && v2 && afterDays>0 && v2.total>=v1.total ? (v2.total-v1.total)*mf/afterDays : null;
+  const reduction = before!=null && before>0 && afterRate!=null ? (before-afterRate)/before*100 : null;
+  const day=(offset:number)=>bill?new Date(Date.parse(bill.at)+offset*864e5).toLocaleDateString('en-GB',{day:'numeric',month:'short',timeZone:'Asia/Karachi'}):'—';
   const cards = [
     { t: refOnly ? 'Last bill · reference' : 'Last bill reading', v: bill ? k(bill.total, 0) : '—', s: bill ? dt(bill.at) + (refOnly ? ` · ${refWhy}` : '') : 'No bill PDF on file', c: 'k1' + (refOnly ? ' ref' : '') },
     { t: '1st visit total', v: v1 ? k(v1.total, 2) : '—', s: v1 ? dt(v1.at) + (v1 === current ? ' · this visit' : '') : 'Pending', c: 'k2' },
@@ -229,6 +235,9 @@ function BillingKpis({ bill, visits, current, critDay, history }: {
     { t: 'Time elapsed', v: hours != null ? `${k(hours / 24, 1)} d` : '—', s: hours != null ? `${k(hours, 0)} hours` : '', c: 'k4' },
     { t: '2nd visit total', v: v2 ? k(v2.total, 2) : '—', s: v2 ? dt(v2.at) + (v2 === current ? ' · this visit' : '') : 'Pending', c: 'k5' },
     { t: 'Forecast bill', v: forecast != null ? k(forecast) : '—', s: forecast != null ? 'kWh / 30 days' + (crit ? ` · criterion ${k(crit)}` : '') : refOnly ? 'Needs 2 visits — bill is reference only' : 'Needs bill PDF + visit', c: 'k6' + (forecast != null && crit != null && forecast > crit * 1.1 ? ' hot' : '') },
+    {t:'Post-visit consumption',v:reduction==null?'Pending':(reduction>0?'↓ ':'↑ ')+k(Math.abs(reduction),1)+'%',s:before!=null&&afterRate!=null?k(before,1)+' → '+k(afterRate,1)+' kWh/day · '+(reduction!=null&&reduction>0?'Reduced; verify rectification':'Review required'):'Requires bill and two visits',c:'k3'},
+    {t:'Suggested 1st visit',v:day(1)+' – '+day(7),s:v1&&after[0]?'Completed':bill&&Date.now()>Date.parse(bill.at)+7*864e5?'Overdue':'First week · estimated',c:'k2'},
+    {t:'Suggested 2nd visit',v:day(23)+' – '+day(29),s:after[1]?'Completed':bill&&Date.now()>Date.parse(bill.at)+29*864e5?'Overdue':'Last week · estimated 30-day cycle',c:'k5'},
   ];
   const bars = [...history.map(h => ({ l: mon(h.month), v: h.kwh, f: false })), ...(forecast != null ? [{ l: 'Forecast', v: forecast, f: true }] : [])];
   const max = Math.max(1, ...bars.map(b => b.v), crit ?? 0);
