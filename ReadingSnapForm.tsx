@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { Camera, Pencil, AlertTriangle, Loader2, MapPin, RotateCcw, Image as ImageIcon } from 'lucide-react';
 import { scanMeterPhoto, codeRegister, type Register } from './meterPhoto';
@@ -54,10 +54,11 @@ export default function ReadingSnapForm(p: {
   const put = (r: Register, s: Slot) => setSlots(x => ({ ...x, [r]: { ...x[r], ...s } }));
 
   async function siteFromRef(ref?: string) {
-    if (!ref || p.selected) return p.selected;
+    if (!ref || selectedRef.current) return selectedRef.current;
     const { data } = await p.client.from('meter_site_accounts').select('site_id,reference_no').ilike('reference_no', `%${ref.slice(0, 14).slice(-7)}%`).limit(20);
     const hit = (data ?? []).find(a => (a.reference_no ?? '').replace(/\D/g, '').startsWith(ref.slice(0, 14))) ?? ((data ?? []).length === 1 ? data![0] : undefined);
     const s = hit && p.sites.find(x => x.id === hit.site_id);
+    if (selectedRef.current) return selectedRef.current;
     if (s) { p.setSelected(s.id); p.setSearch(s.site_code); setSiteNote(`Site ${s.site_code} found from the photo reference`); return s.id; }
     setSiteNote(hit ? 'Photo reference belongs to another sub-region — check the site' : `Reference ${ref.slice(0, 14)} not linked to a site — select it below`);
     return '';
@@ -65,33 +66,37 @@ export default function ReadingSnapForm(p: {
 
   const [fromGallery, setFromGallery] = useState<Partial<Record<Register, boolean>>>({});
   const galleryNoStamp = REG.some(R => fromGallery[R.key]) && !p.stamp?.at;
+  const manual = useRef<Partial<Record<Register, boolean>>>({});
+  const selectedRef = useRef(p.selected); selectedRef.current = p.selected;
   async function snap(r: Register, file: File | null, gallery = false) {
     if (!file) return;
     setFromGallery(x => ({ ...x, [r]: gallery }));
-    if (gallery && !p.stamp?.at) p.setDate('');
+    manual.current[r] = false;
+    p.setValue(r, '');
     p.setPhoto(r, file); p.setEdited(p.edited.filter(x => x !== r));
     put(r, { busy: true, note: 'Reading the meter…', warn: false, lcd: null });
     try {
-      const s = await scanMeterPhoto(file);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const s = await Promise.race([scanMeterPhoto(file), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Scan timed out')), 12000); })]).finally(() => clearTimeout(timer));
       const st = s.stamp;
       if (st.at || st.reference || st.lat != null) {
         const merged: Stamp = { ...(p.stamp ?? {}), ...Object.fromEntries(Object.entries({ at: st.at, lat: st.lat, lng: st.lng, reference: st.reference, name: st.name }).filter(([, v]) => v != null)) };
         p.setStamp(merged);
         if (st.at && (!p.stamp?.at || st.at < p.stamp.at)) p.setDate(st.at);
       }
-      const siteId = await siteFromRef(st.reference);
+      const siteId = selectedRef.current || await siteFromRef(st.reference);
       const pr = siteId ? p.prior(siteId)[r] : null;
       const w = withPrior(s.digits, s.kwh, pr);
       const other = codeRegister(s.code);
       const mismatch = other && other !== r;
-      p.setValue(r, w.v == null ? '' : String(w.v));
+      if (!manual.current[r]) p.setValue(r, w.v == null || mismatch ? '' : String(w.v));
       put(r, {
         auto: w.v == null ? '' : String(w.v), busy: false, lcd: s.lcd ?? s.thumb, read: s.digits, warn: w.v == null || !!mismatch,
         note: mismatch ? `Display shows code ${s.code} — this may be the ${REG.find(x => x.key === other)!.label} photo`
           : w.v == null ? 'Could not read the display — type the reading from the photo' : w.completed ? 'Read — check it against the photo' : 'Read from the photo — correct it if wrong',
       });
-    } catch (e) {
-      put(r, { busy: false, warn: true, auto: '', note: (e instanceof Error ? e.message : 'Could not read the photo') + ' — type the reading from the photo' });
+    } catch {
+      put(r, { busy: false, warn: true, auto: '', note: 'Photo not clear or scan unavailable — enter reading manually. Photo retained.' });
     }
   }
 
@@ -110,7 +115,7 @@ export default function ReadingSnapForm(p: {
     <section className="rf-block">
       <div className="rf-site">
         <MapPin size={17} />
-        <input value={p.search} onChange={e => { p.setSearch(e.target.value); p.setSelected(''); setSiteNote(''); }} placeholder="Site ID" inputMode="numeric" />
+        <input value={p.search} onChange={e => { p.setSearch(e.target.value); p.setSelected(p.sites.find(s => s.site_code === e.target.value.trim())?.id ?? ''); setSiteNote(''); }} placeholder="Site ID" inputMode="numeric" />
         <select required value={p.selected} onChange={e => { p.setSelected(e.target.value); setSiteNote(''); }}>
           <option value="">{p.search.trim() ? `${p.sites.filter(s => s.site_code.includes(p.search.trim())).length} match` : 'Select site'}</option>
           {p.sites.filter(s => s.site_code.includes(p.search.trim())).slice(0, 50).map(s => <option key={s.id} value={s.id}>{s.site_code}{s.grid ? ' · ' + s.grid : ''}</option>)}
@@ -136,9 +141,9 @@ export default function ReadingSnapForm(p: {
           </div>
           {(s.lcd || urls[R.key]) && <img src={s.lcd || urls[R.key]} alt={`${R.label} display`} className="rf-lcd" />}
           {s.busy && <small className="rf-note"><Loader2 size={13} className="spin" /> Reading the meter…</small>}
-          {(has || s.busy) && <div className="rf-value">
-            <input type="number" step="any" inputMode="decimal" value={p.values[R.key]} placeholder={s.busy ? 'Reading…' : 'Type kWh from the display'} disabled={s.busy}
-              onChange={e => { const v = e.target.value; p.setValue(R.key, v); const changed = v !== (s.auto ?? ''); p.setEdited(changed ? [...new Set([...p.edited, R.key])] : p.edited.filter(x => x !== R.key)); put(R.key, { warn: false, note: changed ? 'Corrected by hand — saved as edited' : 'Read from the photo — correct it if wrong' }); }} />
+          {<div className="rf-value">
+            <input type="number" step="any" inputMode="decimal" value={p.values[R.key]} placeholder="Enter reading (kWh)" disabled={p.busy}
+              onChange={e => { manual.current[R.key] = true; const v = e.target.value; p.setValue(R.key, v); const changed = true; p.setEdited(changed ? [...new Set([...p.edited, R.key])] : p.edited.filter(x => x !== R.key)); put(R.key, { warn: false, note: changed ? 'Corrected by hand — saved as edited' : 'Read from the photo — correct it if wrong' }); }} />
             <span className="rf-unit">kWh</span><Pencil size={15} className="rf-pen" />
           </div>}
           {s.note && !s.busy && <small className={'rf-note' + (s.warn ? ' warn' : '')}>{s.warn && <AlertTriangle size={13} />}{s.note}</small>}
