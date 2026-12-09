@@ -35,7 +35,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   const [state, setState] = useState<Record<string, State>>({});
   const [running, setRunning] = useState(false);
   const [view,setView]=useState<'coverage'|'fetch'>('coverage');
-  const [coverageMonth,setCoverageMonth]=useState(()=>new Date(Date.now()+5*3600e3).toISOString().slice(0,7));
+  const [coverageMonth,setCoverageMonth]=useState(()=>{const d=new Date(Date.now()+5*3600e3);return new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()-1,1)).toISOString().slice(0,7)});
   const [coverageFilter,setCoverageFilter]=useState('all');
   const [coverageGrid,setCoverageGrid]=useState('');
   const [coverageSearch,setCoverageSearch]=useState('');
@@ -223,7 +223,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     const d=new Date(Date.parse(prior.reading_date!)+5*3600e3);
     const [y,mo]=m.split('-').map(Number),[py,pm]=prior.billing_month.slice(0,7).split('-').map(Number);
     const reading=dayIn(d.getUTCFullYear(),d.getUTCMonth()+(y-py)*12+mo-pm,d.getUTCDate());
-    const due=reading+ISSUE_LAG*DAY;
+    const issuanceMonth=shiftMonth(m,1);const due=Math.max(reading+ISSUE_LAG*DAY,Date.parse(issuanceMonth+'-01T00:00:00+05:00'));
     return {kind:Date.now()<due?'waiting':'overdue',label:Date.now()<due?'Awaiting new bill':'Overdue',due};
   };
   const coverage=rows.filter(r=>(!coverageGrid||r.site.grid===coverageGrid)&&(!coverageSearch||r.site.site_code.toLowerCase().includes(coverageSearch.toLowerCase().trim())));
@@ -239,6 +239,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     {view==='coverage'?<>
       <div className="mg-section-title">Monthly Bill PDF Coverage — {region}</div>
       <p>Sites with any PDF counts all historical uploads. Selected month PDFs saved counts only the chosen billing month. Expected availability is estimated from the previous reading cycle plus five days.</p>
+      <p style={{fontWeight:600}}>Billing month: {monthLabel(coverageMonth)} · Expected issuance month: {monthLabel(shiftMonth(coverageMonth,1))}. Bills are monitored one month in arrears.</p>
       <div className="coverage-tools"><input aria-label="Billing month" type="month" value={coverageMonth} onChange={e=>{if(e.target.value)setCoverageMonth(e.target.value);setCoveragePage(1)}}/><select aria-label="Grid" value={coverageGrid} onChange={e=>{setCoverageGrid(e.target.value);setCoveragePage(1)}}><option value="">All grids</option>{[...new Set(rows.map(r=>r.site.grid).filter(Boolean))].sort().map(g=><option key={g} value={g!}>{g}</option>)}</select><input aria-label="Search site" placeholder="Site ID" value={coverageSearch} onChange={e=>{setCoverageSearch(e.target.value);setCoveragePage(1)}}/><button type="button" className="photo-btn" onClick={exportCoverage}>Export CSV</button><button type="button" className="photo-btn" onClick={onSaved}>Refresh</button></div>
       <div className="coverage-kpis">{[{k:'all',t:'Total sites',n:coverage.length,c:'all'},{k:'history',t:'Sites with any PDF',n:historicalSaved,c:'ok'},{k:'saved',t:monthLabel(coverageMonth)+' PDFs saved',n:saved,c:'ok'},{k:'waiting',t:'Awaiting new bill',n:totals('waiting'),c:'waiting'},{k:'overdue',t:'Overdue',n:totals('overdue'),c:'overdue'},{k:'missing',t:'No earlier PDF',n:totals('missing'),c:'missing'}].map(k=><button type="button" key={k.k} className={'mg-due-chip '+k.c+(coverageFilter===k.k?' on':'')} onClick={()=>{setCoverageFilter(k.k);setCoveragePage(1)}}>{k.k==='all'?<Layers size={22}/>:(k.k==='saved'||k.k==='history')?<FileCheck size={22}/>:<FileClock size={22}/>}<b>{k.n}</b>{k.t}</button>)}</div>
       <div className="coverage-progress"><div className="coverage-progress-head"><b>Selected month PDF coverage</b><strong>{coverage.length?(100*saved/coverage.length).toFixed(1):'0'}% · {saved} / {coverage.length}</strong></div><div className="coverage-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={coverage.length?100*saved/coverage.length:0}><div style={{width:(coverage.length?100*saved/coverage.length:0)+'%'}}/></div></div>
