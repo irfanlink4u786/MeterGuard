@@ -81,7 +81,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
           missing++; dueMonth = new Date(t + 5 * 3600e3).toISOString().slice(0, 7);
         }
       }
-      const ref = a?.reference_no && a.reference_no.length === 14 ? a.reference_no : null;
+      const ref = a?.reference_no && /^\d{14}$/.test(a.reference_no) ? a.reference_no : null;
       return { site: s, disco: d, ref, consumer: a?.consumer_id ?? null, ru: (a?.ru || 'U').toUpperCase(), lastMonth: c?.billing_month ?? null, dueMonth, missing: c ? missing : 1 } as Row;
     }).sort((x, y) => y.missing - x.missing || x.site.site_code.localeCompare(y.site.site_code, undefined, { numeric: true }));
   }, [sites, cycles, fresh, accounts, siteDisco, regionDisco]);
@@ -106,7 +106,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     setAccounts(a => [...a.filter(x => x.site_id !== r.site.id), row as unknown as Account]);
     setAcctMsg(m => ({ ...m, [r.site.id]: '' }));
   }
-  const setRow = (id: string, s: Partial<State>) => setState(m => ({ ...m, [id]: { ...(m[id] ?? { status: 'pending', text: '' }), ...s } as State }));
+  const setRow = (id: string, s: Partial<State>) => { const updated = { ...stateRef.current, [id]: { ...(stateRef.current[id] ?? { status: 'pending', text: '' }), ...s } as State }; stateRef.current = updated; setState(updated); };
   const stateRef = useRef(state); useEffect(() => { stateRef.current = state; }, [state]);
 
   function open(r: Row) {
@@ -118,7 +118,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     if (!runningRef.current) return;
     const done = new Set(['saved', 'same', 'review', 'error', 'skipped']);
     const r = queueRef.current.find(x => fetchable(x) && !done.has(stateRef.current[x.site.id]?.status ?? '') && x.site.id !== currentRef.current);
-    if (r) setTimeout(() => open(r), 600); else { runningRef.current = false; setRunning(false); currentRef.current = null; setCurrent(null); }
+    if (r) setTimeout(() => { if (runningRef.current && !currentRef.current) open(r); }, 600); else { runningRef.current = false; setRunning(false); currentRef.current = null; setCurrent(null); }
   }
 
   /** Saves a fetched bill against its site when it checks out; otherwise keeps it for review. */
@@ -130,7 +130,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     const month = bill.billMonth ?? (bill.readingDate ? bill.readingDate.slice(0, 7) : null);
     const ids = [accountKey(bill.reference).slice(0, 14), accountKey(bill.consumerId)].filter(Boolean);
     const known = [accountKey(r.ref), accountKey(r.consumer)].filter(Boolean);
-    if (ids.length && known.length && !ids.some(i => known.includes(i))) {
+    if (!ids.length || !known.length || !ids.some(i => known.includes(i))) {
       setRow(r.site.id, { status: 'review', month: month ?? undefined, text: `This bill is for ${bill.reference ? 'ref ' + bill.reference : 'consumer ' + bill.consumerId}, not site ${r.site.site_code}'s account. Not saved.` }); return;
     }
     if (month && r.lastMonth && month <= r.lastMonth.slice(0, 7)) {
@@ -183,13 +183,12 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       const id = currentRef.current, r = id ? queueRef.current.find(x => x.site.id === id) ?? rows.find(x => x.site.id === id) : undefined;
       if (!r || (m.site && m.site !== r.site.site_code)) return;
       if (m.type === 'mg-bill-status') {
-        if (m.status === 'closed') { setRow(r.site.id, { status: 'skipped', text: 'Bill tab closed — skipped.' }); currentRef.current = null; next(); }
+        if (m.status === 'closed') { setRow(r.site.id, { status: 'skipped', text: 'Bill tab closed — skipped.' }); currentRef.current = null; setCurrent(null); next(); }
         else setRow(r.site.id, { status: m.status === 'captcha' || m.status === 'retry' ? 'captcha' : 'opened', text: m.text });
-      } else if (m.type === 'mg-bill-error') { setRow(r.site.id, { status: 'error', text: m.error }); currentRef.current = null; next(); }
+      } else if (m.type === 'mg-bill-error') { setRow(r.site.id, { status: 'error', text: m.error }); currentRef.current = null; setCurrent(null); next(); }
       else if (m.type === 'mg-bill') {
         const file = b64File(m.pdf, `Bill_${r.site.site_code}.pdf`);
-        currentRef.current = null;
-        handle(r, file).finally(next);
+        handle(r, file).finally(() => { currentRef.current = null; setCurrent(null); next(); });
       }
     };
     window.addEventListener('message', onMsg);
@@ -198,7 +197,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows]);
 
-  const start = () => { runningRef.current = true; setRunning(true); currentRef.current = null; next(); };
+  const start = () => { if (currentRef.current || runningRef.current) return; runningRef.current = true; setRunning(true); next(); };
   const stop = () => { runningRef.current = false; setRunning(false); };
   const count = (s: Status) => (s === 'saved' ? rows : queue).filter(r => state[r.site.id]?.status === s).length;
   const download = (r: Row) => { const f = state[r.site.id]?.file; if (!f) return; const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = `Bill_${r.site.site_code}_${state[r.site.id]?.month ?? 'latest'}.pdf`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
@@ -221,12 +220,13 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     </div>
     <div className="mg-due-tools">
       {running ? <button type="button" className="primary" onClick={stop}><Pause size={16} /> Pause after this bill</button>
-        : <button type="button" className="primary" disabled={!ext || !queue.length} onClick={start}><Play size={16} /> Start</button>}
-      <select value={disco} onChange={e => setDisco(e.target.value)}><option value="all">All DISCOs</option>{discos.map(d => <option key={d}>{d}</option>)}</select>
-      <label className="mg-fetch-check"><input type="checkbox" checked={onlyDue} onChange={e => setOnlyDue(e.target.checked)} /> Only sites whose new bill is due</label>
+        : <button type="button" className="primary" disabled={!ext || !!current || !queue.some(fetchable)} onClick={start}><Play size={16} /> Start</button>}
+      <button type="button" disabled={running || !!current} onClick={() => { const updated = Object.fromEntries(Object.entries(stateRef.current).filter(([,v]) => !['error','skipped','same'].includes(v.status))); stateRef.current = updated; setState(updated); }}>Reset retry queue</button>
+      <select disabled={running || !!current} value={disco} onChange={e => setDisco(e.target.value)}><option value="all">All DISCOs</option>{discos.map(d => <option key={d}>{d}</option>)}</select>
+      <label className="mg-fetch-check"><input type="checkbox" disabled={running || !!current} checked={onlyDue} onChange={e => setOnlyDue(e.target.checked)} /> Only sites whose new bill is due</label>
     </div>
     <div className="table-wrap"><table className="mg-bill-table mg-due-table"><thead><tr><th>Site</th><th>DISCO</th><th>Reference / Consumer ID</th><th>Last bill in MeterGuard</th><th>Bill due</th><th>Fetch status</th><th /></tr></thead>
-      <tbody>{queue.slice(0, 300).map(r => {
+      <tbody>{queue.map(r => {
         const s = state[r.site.id];
         return <tr key={r.site.id} className={current === r.site.id ? 'mg-fetch-current' : ''}>
           <td><b>{r.site.site_code}</b><small>{r.site.grid ?? ''}</small></td>
@@ -240,10 +240,10 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
           <td>{r.dueMonth ? monthLabel(r.dueMonth) : r.lastMonth ? 'Not yet' : 'No bill PDF yet'}{r.missing > 1 && <small>{r.missing} bills behind</small>}</td>
           <td><span className={'mg-due-tag ' + ({ saved: 'ok', same: 'due', review: 'overdue', error: 'overdue' } as Record<string, string>)[s?.status ?? ''] }>{label[s?.status ?? 'pending']}</span>{s?.text && <small>{s.text}</small>}</td>
           <td>{s?.file && s.status !== 'saved' ? <button type="button" className="photo-btn" onClick={() => download(r)}><Download size={14} /> PDF</button>
-            : <button type="button" className="photo-btn" disabled={!ext || running || !fetchable(r)} title={fetchable(r) ? '' : 'Enter the reference no. first'} onClick={() => open(r)}><Globe size={14} /> Fetch</button>}</td>
+            : <button type="button" className="photo-btn" disabled={!ext || running || !!current || !fetchable(r)} title={fetchable(r) ? '' : 'Enter the reference no. first'} onClick={() => open(r)}><Globe size={14} /> Fetch</button>}</td>
         </tr>;
       })}
         {!queue.length && <tr><td colSpan={7} className="mg-bill-empty-row">{onlyDue ? 'No bills due right now.' : 'No sites with a reference number.'}</td></tr>}</tbody></table></div>
-    {queue.length > 300 && <small>Showing the first 300 of {queue.length}; they are fetched in this order.</small>}
+
   </section>;
 }
