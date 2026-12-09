@@ -6,10 +6,14 @@ from pathlib import Path
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         status = 200
+        stage = 'pillow'
         try:
             from PIL import Image, ImageDraw, ImageFont
-            from rapidocr import RapidOCR
+            stage = 'onnxruntime'
             import onnxruntime
+            stage = 'rapidocr'
+            from rapidocr import RapidOCR
+            stage = 'inference'
             image = Image.new("RGB", (1000, 200), "white")
             font = ImageFont.load_default(size=48)
             ImageDraw.Draw(image).text((30, 40), "BILLED UNITS: 4250 kWh", font=font, fill="black")
@@ -23,7 +27,7 @@ class handler(BaseHTTPRequestHandler):
             payload = {"passed": passed, "sample": "synthetic bill", "recognized": recognized, "onnxruntime": onnxruntime.__version__}
         except Exception as exc:
             status = 500
-            payload = {"passed": False, "error_type": type(exc).__name__}
+            payload = {"passed": False, "stage": stage, "error_type": type(exc).__name__, "message": str(exc)[:500]}
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
