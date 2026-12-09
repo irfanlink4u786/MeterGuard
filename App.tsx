@@ -516,12 +516,15 @@ export default function App(){
 
       e.preventDefault();setMessage('');setPostReading(null);
 
-      if(!supabase||!session||!selectedSite||!peakPhoto||!offPeakPhoto||!totalPhoto||!identified||!identityName.trim()||!/^03\d{9}$/.test(identityMobile.trim()))return setMessage('Select the site and snap all three registers: 4 Total, 5 Peak, 6 Off-peak.');
+      if(!supabase||!session)return setMessage('Session expired — sign in again.');
+      if(!selectedSite)return setMessage('Select a valid Site ID above. Your photos are retained.');
+      if(!identified||!identityName.trim()||!/^03\d{9}$/.test(identityMobile.trim()))return setMessage('Confirm your name and mobile number.');
+      if(!peakPhoto||!offPeakPhoto||!totalPhoto)return setMessage('Missing evidence: '+[!totalPhoto?'4 Total':'',!peakPhoto?'5 Peak':'',!offPeakPhoto?'6 Off-peak':''].filter(Boolean).join(', ')+'. Attach only the missing photo(s).');
 
       if(!date||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(date))return setMessage('Select the visit date and time — needed for gallery photos without a time stamp.');if(cpTheft!=='yes'&&cpTheft!=='no')return setMessage('Please select Yes or No for CP Theft Observed.');
      const p=Number(peak),o=Number(offPeak),t=Number(totalRegister);
 
-      if(![p,o,t].every(Number.isFinite)||[p,o,t].some(x=>x<0)||!peak||!offPeak||!totalRegister)return setMessage('A register value is missing — tap Edit on that snapshot and type it from the photo.');
+      if(![p,o,t].every(Number.isFinite)||[p,o,t].some(x=>x<0)||!peak||!offPeak||!totalRegister)return setMessage('Enter all three register readings manually if OCR cannot read them.');
 
       const pictures=[{kind:'peak',file:peakPhoto},{kind:'off_peak',file:offPeakPhoto},{kind:'total',file:totalPhoto}];
 
@@ -565,7 +568,7 @@ export default function App(){
 
       }
 
-      const {error}=await supabase.from('meter_readings').insert({site_id:selectedSite.id,reading_at:pstToIso(date),peak:p,off_peak:o,total_register:t,photo_path:paths.peak,peak_photo_path:paths.peak,off_peak_photo_path:paths.off_peak,total_photo_path:paths.total,connection_status:status,cp_theft_observed:cpTheft==='yes',notes:notes.trim()||null,created_by:session.user.id,read_by_scan:true,values_edited:edited.length?edited:null,photo_taken_at:scanMeta?.at?pstToIso(scanMeta.at):null,photo_lat:scanMeta?.lat??null,photo_lng:scanMeta?.lng??null,photo_reference:scanMeta?.reference??null,photo_officer:scanMeta?.name??null,supervisor_name:identityName.trim(),submitter_name:identityName.trim(),submitter_mobile:identityMobile.trim()});
+      const {error}=await supabase.from('meter_readings').insert({site_id:selectedSite.id,reading_at:pstToIso(date),peak:p,off_peak:o,total_register:t,photo_path:paths.peak,peak_photo_path:paths.peak,off_peak_photo_path:paths.off_peak,total_photo_path:paths.total,connection_status:status,cp_theft_observed:cpTheft==='yes',notes:notes.trim()||null,created_by:session.user.id,read_by_scan:edited.length<3,values_edited:edited.length?edited:null,photo_taken_at:scanMeta?.at?pstToIso(scanMeta.at):null,photo_lat:scanMeta?.lat??null,photo_lng:scanMeta?.lng??null,photo_reference:scanMeta?.reference??null,photo_officer:scanMeta?.name??null,supervisor_name:identityName.trim(),submitter_name:identityName.trim(),submitter_mobile:identityMobile.trim()});
 
       if(error){await supabase.storage.from('meter-evidence').remove(uploaded);setMessage(error.message+' (New photographs cleaned up; please retry.)')}else{void clearDraft();setEdited([]);setSelected('');setModalSearch('');setModal(false);setPeak('');setOffPeak('');setTotalRegister('');setPeakPhoto(null);setOffPeakPhoto(null);setTotalPhoto(null);setCpTheft('');setScanMeta(null);setNotes('');setMessage('All three register readings and photographs saved successfully.');if(!previous&&selectedBill&&selectedBill.reading_date){const elapsed=(new Date(pstToIso(date)).getTime()-Date.parse(selectedBill.reading_date))/3600000;const used=(t-Number(selectedBill.baseline_total))*Number(selectedBill.multiplier||1);if(elapsed>0&&used>=0){setPostReading({siteId:selectedSite.site_code,actual:used/elapsed,hq:selectedSite.monthly_limit==null?null:Number(selectedSite.monthly_limit)/720,rms:rmsCriteria[selectedSite.site_code]??null});setTab('reading-form')}}
       if(previous){const elapsed=(new Date(pstToIso(date)).getTime()-new Date(previous.reading_at).getTime())/3600000;const used=previous.total_register!=null?t-Number(previous.total_register):(p-Number(previous.peak))+(o-Number(previous.off_peak));if(elapsed>0&&used>=0){setPostReading({siteId:selectedSite.site_code,actual:used/elapsed,hq:selectedSite.monthly_limit==null?null:Number(selectedSite.monthly_limit)/720,rms:rmsCriteria[selectedSite.site_code]??null});setTab('reading-form')}}await refresh()}
