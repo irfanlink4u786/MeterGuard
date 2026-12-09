@@ -66,6 +66,7 @@ export default function ReadingSnapForm(p: {
 
   const [fromGallery, setFromGallery] = useState<Partial<Record<Register, boolean>>>({});
   const galleryNoStamp = REG.some(R => fromGallery[R.key]) && !p.stamp?.at;
+  const dateEdited = useRef(false);
   const manual = useRef<Partial<Record<Register, boolean>>>({});
   const selectedRef = useRef(p.selected); selectedRef.current = p.selected;
   async function snap(r: Register, file: File | null, gallery = false) {
@@ -82,7 +83,7 @@ export default function ReadingSnapForm(p: {
       if (st.at || st.reference || st.lat != null) {
         const merged: Stamp = { ...(p.stamp ?? {}), ...Object.fromEntries(Object.entries({ at: st.at, lat: st.lat, lng: st.lng, reference: st.reference, name: st.name }).filter(([, v]) => v != null)) };
         p.setStamp(merged);
-        if (st.at && (!p.stamp?.at || st.at < p.stamp.at)) p.setDate(st.at);
+        if (!dateEdited.current && st.at && (!p.stamp?.at || st.at < p.stamp.at)) p.setDate(st.at);
       }
       const siteId = selectedRef.current || await siteFromRef(st.reference);
       const pr = siteId ? p.prior(siteId)[r] : null;
@@ -168,16 +169,11 @@ export default function ReadingSnapForm(p: {
       {p.stamp && (p.stamp.at || p.stamp.lat != null) && <small className="rf-ev-stamp">{[p.stamp.name, p.stamp.at && fmtAt(p.stamp.at), p.stamp.reference && 'Ref ' + p.stamp.reference, p.stamp.lat != null && `GPS ${p.stamp.lat}, ${p.stamp.lng}`].filter(Boolean).join(' · ')}</small>}
     </section>}
 
-    {galleryNoStamp
-      ? <section className="rf-block rf-when">
-          <span className="rf-lbl">Visit date &amp; time <i className="required">*</i></span>
-          <input type="datetime-local" required value={p.date} max={new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 16)} onChange={e => p.setDate(e.target.value)} />
-          <small>Gallery photo without a time stamp — select when the meter was read.</small>
-        </section>
-      : <section className="rf-block rf-row">
-          <span className="rf-lbl">Visit time</span>
-          <b>{p.date ? fmtAt(p.date) : '—'}</b><small>{p.stamp?.at ? 'from photo' : 'phone time'}</small>
-        </section>}
+    <section className="rf-block rf-when">
+      <span className="rf-lbl">Visit date &amp; time (PKT) <i className="required">*</i></span>
+      <input type="datetime-local" required value={p.date} max={new Date(Date.now()+5*3600e3).toISOString().slice(0,16)} disabled={p.busy} onChange={e=>{dateEdited.current=true;p.setDate(e.target.value);}} />
+      <small>{galleryNoStamp?'Gallery photo without timestamp — select actual visit time.':'Edit to match the actual meter reading time.'}</small>
+    </section>
 
     <section className="rf-block">
       <span className="rf-lbl">CP theft observed? <i className="required">*</i></span>
