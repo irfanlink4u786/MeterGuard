@@ -35,6 +35,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   const [state, setState] = useState<Record<string, State>>({});
   const [running, setRunning] = useState(false);
   const [onlyDue, setOnlyDue] = useState(true);
+  const [siteSearch, setSiteSearch] = useState('');
   const [disco, setDisco] = useState('all');
   const [current, setCurrent] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'warn' | 'err' | 'info'; text: string } | null>(null);
@@ -88,7 +89,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
 
   const fetchable = (r: Row) => WEB_DISCOS.has(r.disco) && (r.disco === 'LESCO' ? !!(r.consumer || r.ref) : !!r.ref);
   const discos = useMemo(() => [...new Set(rows.filter(fetchable).map(r => r.disco))].sort(), [rows]);
-  const queue = useMemo(() => rows.filter(r => (fetchable(r) || (r.disco !== 'SUB-METER' && !r.ref && !r.consumer)) && (!onlyDue || r.missing > 0 || (state[r.site.id] && !['saved', 'same', 'pending'].includes(state[r.site.id]!.status))) && (disco === 'all' || r.disco === disco)), [rows, onlyDue, disco, state]);
+  const queue = useMemo(() => rows.filter(r => siteSearch.trim() ? String(r.site.site_code).toLowerCase().includes(siteSearch.trim().toLowerCase()) : (fetchable(r) || (r.disco !== 'SUB-METER' && !r.ref && !r.consumer)) && (!onlyDue || r.missing > 0 || (state[r.site.id] && !['saved', 'same', 'pending'].includes(state[r.site.id]!.status))) && (disco === 'all' || r.disco === disco)), [rows, onlyDue, disco, state, siteSearch]);
   const noAccount = rows.filter(r => !fetchable(r)).length;
   useEffect(() => { queueRef.current = queue; }, [queue]);
   const [acctInput, setAcctInput] = useState<Record<string, string>>({});
@@ -212,7 +213,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       <small>While a bill is saved, the browser shows "MeterGuard Bill Fetch started debugging this browser" for a second — that is how it prints the bill to PDF.</small></div></div>}
     {notice && <div className={'mg-bill-note ' + notice.kind}>{notice.text}<button type="button" onClick={() => setNotice(null)} aria-label="Dismiss">×</button></div>}
     <div className="mg-due-chips">
-      <span className="mg-due-chip all on"><b>{queue.length}</b>{onlyDue ? 'Bills due' : 'Sites'}</span>
+      <span className="mg-due-chip all on"><b>{queue.length}</b>{siteSearch.trim() ? 'Matching sites' : onlyDue ? 'Bills due' : 'Sites'}</span>
       <span className="mg-due-chip ok"><b>{count('saved')}</b>Saved</span>
       <span className="mg-due-chip due"><b>{count('same')}</b>No new bill yet</span>
       <span className="mg-due-chip overdue"><b>{count('review') + count('error')}</b>To check</span>
@@ -222,8 +223,11 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       {running ? <button type="button" className="primary" onClick={stop}><Pause size={16} /> Pause after this bill</button>
         : <button type="button" className="primary" disabled={!ext || !!current || !queue.some(fetchable)} onClick={start}><Play size={16} /> Start</button>}
       <button type="button" disabled={running || !!current} onClick={() => { const updated = Object.fromEntries(Object.entries(stateRef.current).filter(([,v]) => !['error','skipped','same'].includes(v.status))); stateRef.current = updated; setState(updated); }}>Reset retry queue</button>
-      <select disabled={running || !!current} value={disco} onChange={e => setDisco(e.target.value)}><option value="all">All DISCOs</option>{discos.map(d => <option key={d}>{d}</option>)}</select>
-      <label className="mg-fetch-check"><input type="checkbox" disabled={running || !!current} checked={onlyDue} onChange={e => setOnlyDue(e.target.checked)} /> Only sites whose new bill is due</label>
+      <label>Site ID search <input type="search" placeholder="Search site ID (e.g. 4055)" value={siteSearch} disabled={running || !!current} onChange={e => setSiteSearch(e.target.value)} /></label>
+      {siteSearch.trim() && <button type="button" disabled={running || !!current} onClick={() => setSiteSearch('')}>Clear search</button>}
+      {siteSearch.trim() && <small>{queue.length} matching sites · All billing statuses</small>}
+      <select disabled={running || !!current || !!siteSearch.trim()} value={disco} onChange={e => setDisco(e.target.value)}><option value="all">All DISCOs</option>{discos.map(d => <option key={d}>{d}</option>)}</select>
+      <label className="mg-fetch-check"><input type="checkbox" disabled={running || !!current || !!siteSearch.trim()} checked={onlyDue && !siteSearch.trim()} onChange={e => setOnlyDue(e.target.checked)} /> Only sites whose new bill is due</label>
     </div>
     <div className="table-wrap"><table className="mg-bill-table mg-due-table"><thead><tr><th>Site</th><th>DISCO</th><th>Reference / Consumer ID</th><th>Last bill in MeterGuard</th><th>Bill due</th><th>Fetch status</th><th /></tr></thead>
       <tbody>{queue.map(r => {
@@ -243,7 +247,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
             : <button type="button" className="photo-btn" disabled={!ext || running || !!current || !fetchable(r)} title={fetchable(r) ? '' : 'Enter the reference no. first'} onClick={() => open(r)}><Globe size={14} /> Fetch</button>}</td>
         </tr>;
       })}
-        {!queue.length && <tr><td colSpan={7} className="mg-bill-empty-row">{onlyDue ? 'No bills due right now.' : 'No sites with a reference number.'}</td></tr>}</tbody></table></div>
+        {!queue.length && <tr><td colSpan={7} className="mg-bill-empty-row">{siteSearch.trim() ? 'No matching site in this region.' : onlyDue ? 'No bills due right now.' : 'No sites with a reference number.'}</td></tr>}</tbody></table></div>
 
   </section>;
 }
