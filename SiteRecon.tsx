@@ -215,6 +215,36 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
 
   const openRow = rows.find(r => r.site.id === open) ?? null;
   return <section className="recon">
+    <style>{`@media (max-width: 767px) {
+.recon {min-width:0;max-width:100%;padding:12px!important;box-sizing:border-box}
+.recon .recon-head {display:flex;flex-direction:column;align-items:stretch;gap:12px;margin-bottom:12px}
+.recon .recon-eyebrow {font-size:10px!important;letter-spacing:.05em;line-height:1.4}
+.recon .recon-head h2 {font-size:21px!important;line-height:1.2;margin:5px 0 6px!important}
+.recon .recon-head p {font-size:12px!important;line-height:1.45;margin:0!important}
+.recon .recon-tools {display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px!important;width:100%;min-width:0}
+.recon .recon-tools label {font-size:10px!important;min-width:0}
+.recon .recon-tools input,.recon .recon-tools select {font-size:16px!important;width:100%;min-width:0;box-sizing:border-box;padding:8px!important;min-height:40px}
+.recon .recon-export {font-size:12px!important;min-height:40px;padding:8px 14px!important;justify-self:start}
+.recon .recon-kpis {display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px!important}
+.recon .recon-kpis>div {padding:10px!important;min-width:0;min-height:0!important;border-radius:10px!important}
+.recon .recon-kpis span {font-size:10px!important;line-height:1.3;letter-spacing:0!important}
+.recon .recon-kpis b {font-size:clamp(18px,5.4vw,24px)!important;line-height:1.2;white-space:nowrap;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.recon .recon-kpis small {font-size:11px!important;line-height:1.35}
+.recon .recon-chips button {font-size:11px!important;padding:7px 9px!important}
+.recon .recon-card header {flex-wrap:wrap;gap:6px}
+.recon .recon-site {font-size:15px!important}
+.recon .recon-meta,.recon .recon-dates,.recon .recon-status,.recon .recon-evidence {font-size:11px!important}
+.recon .recon-tiles {display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px!important}
+.recon .recon-tile {min-width:0}
+.recon .recon-tile-head {font-size:10px!important;flex-wrap:wrap}
+.recon .recon-tile-body {padding:8px!important}
+.recon .recon-tile-body b {font-size:16px!important;overflow-wrap:anywhere}
+.recon .recon-tile-body span,.recon .recon-tile-body strong {font-size:11px!important}
+.recon .recon-exp {grid-column:1/-1}
+.recon .recon-drawer {width:100%!important;max-width:100vw!important}
+.recon .recon-ev-kpis {grid-template-columns:repeat(2,minmax(0,1fr))!important}
+.recon .recon-steps pre {white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px!important}
+}`}</style>
     <div className="recon-head">
       <div><span className="recon-eyebrow">{regionName.toUpperCase()} · CP BILL RECONCILIATION</span><h2>Site-wise Bill Reconciliation</h2><p>Last DISCO bill → field visits → next bill. The expected bill is projected from metered use after the 1st visit.</p></div>
       <div className="recon-tools">
