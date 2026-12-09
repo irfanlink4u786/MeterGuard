@@ -6,7 +6,7 @@ import { readBillPdf } from './billPdf';
 type Site = { id: string; site_code: string; site_name: string | null; grid: string | null; sub_region: string | null; cluster_owner: string | null; monthly_limit: number | null; disco: string | null; revenue_category: string | null; priority: string | null };
 type Account = { disco: string | null; consumer_id: string | null; reference_no: string | null; source: string | null };
 type Cycle = { billing_month: string; reading_date: string | null; issuance_date: string | null; baseline_total: number | null; baseline_peak: number | null; baseline_offpeak: number | null; multiplier: number | null; last_billed_kwh: number | null; bill_pdf_path: string | null };
-type Reading = { reading_at: string; total_register: number | null; peak: number | null; off_peak: number | null; submitter_name: string | null };
+type Reading = { connection_status: string; cp_theft_observed: boolean|null; supervisor_name: string|null; reading_at: string; total_register: number | null; peak: number | null; off_peak: number | null; submitter_name: string | null };
 type MonthRow = { month: string; hq: number | null; criteria: number | null; amount: number | null; billKwh: number | null; mdi: number | null; billRs: number | null; payment: number | null; status: string | null };
 
 const START = '2026-01';
@@ -72,7 +72,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
         client.from('cp_billing_history').select('billed_month,total_units').eq('site_id', s.site_code).gte('billed_month', from),
         client.from('meter_bill_history_lines').select('month,kwh,mdi,bill_amount,payment').eq('site_id', s.id).order('month'),
         client.from('meter_billing_cycles').select('billing_month,reading_date,issuance_date,baseline_total,baseline_peak,baseline_offpeak,multiplier,last_billed_kwh,bill_pdf_path').eq('site_id', s.id).order('billing_month', { ascending: false }).limit(12),
-        client.from('meter_readings').select('reading_at,total_register,peak,off_peak,submitter_name').eq('site_id', s.id).order('reading_at', { ascending: false }).limit(6),
+        client.from('meter_readings').select('reading_at,total_register,peak,off_peak,submitter_name,connection_status,cp_theft_observed,supervisor_name').eq('site_id', s.id).order('reading_at', { ascending: false }).limit(500),
       ]);
       setAccounts((acc.data as Account[]) ?? []);
       const byMonth = new Map<string, MonthRow>();
@@ -105,6 +105,20 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
   const peak = Math.max(1, ...rows.map(r => Math.max(r.hq ?? 0, r.billKwh ?? 0, r.criteria ?? limit ?? 0)));
   const latestBill = cycles.find(c => c.bill_pdf_path) ?? cycles[0];
 
+  const ordered=cycles.filter(c=>c.reading_date&&c.baseline_total!=null&&c.bill_pdf_path).sort((a,b)=>Date.parse(a.reading_date!)-Date.parse(b.reading_date!));
+  const comparisons=ordered.map((base,i)=>{
+    const next=ordered[i+1];const start=Date.parse(base.reading_date!);const end=next?Date.parse(next.reading_date!):Infinity;
+    const visits=readings.filter(r=>r.total_register!=null&&Date.parse(r.reading_at)>start&&Date.parse(r.reading_at)<end).sort((a,b)=>Date.parse(a.reading_at)-Date.parse(b.reading_at));
+    const first=visits[0],second=visits[1],mf=Number(base.multiplier)||1;
+    const rate=(a:number,b:number,days:number)=>days>0&&b>=a?(b-a)*mf/days:null;
+    const before=first?rate(Number(base.baseline_total),Number(first.total_register),(Date.parse(first.reading_at)-start)/864e5):null;
+    const after=first&&second?rate(Number(first.total_register),Number(second.total_register),(Date.parse(second.reading_at)-Date.parse(first.reading_at))/864e5):null;
+    const forecast=second?rate(Number(base.baseline_total),Number(second.total_register),(Date.parse(second.reading_at)-start)/864e5):null;
+    const units=forecast==null?null:forecast*30;const actual=next?.last_billed_kwh??null;
+    const reduction=before!=null&&before>0&&after!=null?(before-after)/before*100:null;
+    const confirmed=first?.connection_status==='connected'&&second?.connection_status==='disconnected'&&second.cp_theft_observed===false&&reduction!=null&&reduction>0;
+    return {base,next,first,second,before,after,reduction,units,actual,confirmed};
+  }).reverse();
   return <section className="mg-site-query">
     <div className="mg-sq-search">
       <Search size={18} />
@@ -126,6 +140,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
         <div><span>Latest bill</span><strong>{latestBill ? monthLabel(latestBill.billing_month.slice(0, 7)) : '—'}</strong><em>Total reading {fmt(latestBill?.baseline_total, 2)}</em></div>
         <div><span>Latest field reading</span><strong>{fmt(readings[0]?.total_register, 2)}</strong><em>{dateLabel(readings[0]?.reading_at ?? null)}</em></div>
       </div>
+      {!busy&&<div className="mg-sq-card"><h4>Visit effectiveness &amp; historical forecast</h4><p className="mg-sq-note">Reconstructed 30-day forecasts from the first two saved visits in each original bill cycle. Not a stored forecast snapshot.</p>{comparisons.length===0?<p>No eligible bill cycle.</p>:comparisons.map(x=><div key={x.base.billing_month} style={{marginBottom:16}}><h4>{monthLabel(x.base.billing_month.slice(0,7))}</h4><div className="mg-sq-kpis"><div><span>Before / after first visit</span><strong>{fmt(x.before,1)} / {fmt(x.after,1)}</strong><em>kWh/day · reduction {fmt(x.reduction,1)}%</em></div><div><span>Forecast / next bill</span><strong>{fmt(x.units)} / {fmt(x.actual)}</strong><em>kWh · variance {fmt(x.units!=null&&x.actual!=null?x.actual-x.units:null)}</em></div><div><span>Rectification verification</span><strong>{x.confirmed?'Confirmed':'Not confirmed'}</strong><em>{x.confirmed?'Field team appreciation · responsible supervisor requires verification':'Requires documented connection removal and reduced consumption'}</em></div></div></div>)}</div>}
       {busy ? <p className="mg-sq-hint">Loading site…</p> : <div className="mg-sq-grid">
         <div className="mg-sq-card">
           <h4>Monthly billing history</h4>
