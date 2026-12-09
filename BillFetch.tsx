@@ -34,6 +34,13 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   }, [ext]);
   const [state, setState] = useState<Record<string, State>>({});
   const [running, setRunning] = useState(false);
+  const [view,setView]=useState<'coverage'|'fetch'>('coverage');
+  const [coverageMonth,setCoverageMonth]=useState(()=>new Date(Date.now()+5*3600e3).toISOString().slice(0,7));
+  const [coverageFilter,setCoverageFilter]=useState('all');
+  const [coverageGrid,setCoverageGrid]=useState('');
+  const [coverageSearch,setCoverageSearch]=useState('');
+  const [coveragePage,setCoveragePage]=useState(1);
+  const [coverageError,setCoverageError]=useState('');
   const [onlyDue, setOnlyDue] = useState(true);
   const [disco, setDisco] = useState('all');
   const [current, setCurrent] = useState<string | null>(null);
@@ -149,7 +156,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
         consumer_id: bill.reference?.trim() || r.ref, bill_pdf_path: path, bill_pdf_page: 1,
       }, { onConflict: 'site_id,billing_month' });
       if (res.error) { await client.storage.from('meter-bills').remove([path]); throw Error(res.error.message); }
-      window.dispatchEvent(new CustomEvent('mg-bill-saved', { detail: { site_id: r.site.id, billing_month: month + '-01', reading_date: readingAt } }));
+      window.dispatchEvent(new CustomEvent('mg-bill-saved', { detail: { site_id: r.site.id, billing_month: month + '-01', reading_date: readingAt, bill_pdf_path: path } }));
       if (bill.history?.length) await client.from('meter_bill_history_lines').upsert(bill.history.map(h => ({ site_id: r.site.id, month: h.month + '-01', kwh: h.kwh, mdi: h.mdi, bill_amount: h.bill, payment: h.payment, from_bill_month: month + '-01', updated_at: new Date().toISOString() })), { onConflict: 'site_id,month' });
       setRow(r.site.id, { status: 'saved', month, text: `${monthLabel(month)} bill saved: read ${bill.readingDate}, total register ${nf(bill.total, 2)}, ${nf(bill.units)} units${bill.history?.length ? `, ${bill.history.length}-month history` : ''}. Reading date master updated (next reading ~${bill.readingDate!.slice(8)} of next month).` });
       onSaved();
@@ -203,7 +210,25 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   const count = (s: Status) => (s === 'saved' ? rows : queue).filter(r => state[r.site.id]?.status === s).length;
   const download = (r: Row) => { const f = state[r.site.id]?.file; if (!f) return; const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = `Bill_${r.site.site_code}_${state[r.site.id]?.month ?? 'latest'}.pdf`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
 
+  const pdfs=new Map<string,BillCycle>();
+  for(const b of [...cycles,...fresh])if(b.bill_pdf_path&&b.billing_month.slice(0,7)===coverageMonth)pdfs.set(String(b.site_id),b);
+  const coverage=rows.filter(r=>(!coverageGrid||r.site.grid===coverageGrid)&&(!coverageSearch||r.site.site_code.toLowerCase().includes(coverageSearch.toLowerCase().trim())));
+  const saved=coverage.filter(r=>pdfs.has(String(r.site.id))).length;
+  const filtered=coverage.filter(r=>coverageFilter==='all'||(coverageFilter==='saved')===pdfs.has(String(r.site.id)));
+  const exportCoverage=()=>{const q=(v:unknown)=>'"'+String(v??'').replace(/"/g,'""')+'"';const csv=[['Site','Grid','DISCO','Billing month','PDF status','Latest PDF month','Reference'],...filtered.map(r=>[r.site.site_code,r.site.grid,r.disco,coverageMonth,pdfs.has(String(r.site.id))?'Saved':'Pending',r.lastMonth,r.ref])].map(a=>a.map(q).join(',')).join('\r\n');const u=URL.createObjectURL(new Blob(['\uFEFF'+csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=u;a.download='MeterGuard_PDF_Coverage_'+region+'_'+coverageMonth+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
+  const openCoveragePdf=async(b:BillCycle)=>{setCoverageError('');const {data,error}=await client.storage.from('meter-bills').createSignedUrl(b.bill_pdf_path!,300);if(error||!data?.signedUrl){setCoverageError(error?.message||'PDF unavailable');return;}window.open(data.signedUrl,'_blank','noopener,noreferrer');};
   return <section className="mg-reading-panel mg-fetch">
+    <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:12}}><button type="button" className={view==='coverage'?'primary':'photo-btn'} onClick={()=>setView('coverage')}>Monthly PDF Coverage</button><button type="button" className={view==='fetch'?'primary':'photo-btn'} onClick={()=>setView('fetch')}>Fetch Bills</button></div>
+    {view==='coverage'?<>
+      <div className="mg-section-title">Monthly Bill PDF Coverage — {region}</div>
+      <p>All registered sites · Saved means a PDF is linked to the selected billing month, regardless of upload method.</p>
+      <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:12}}><input aria-label="Billing month" type="month" value={coverageMonth} onChange={e=>{setCoverageMonth(e.target.value);setCoveragePage(1)}}/><select aria-label="Grid" value={coverageGrid} onChange={e=>{setCoverageGrid(e.target.value);setCoveragePage(1)}}><option value="">All grids</option>{[...new Set(rows.map(r=>r.site.grid).filter(Boolean))].sort().map(g=><option key={g} value={g!}>{g}</option>)}</select><input aria-label="Search site" placeholder="Site ID" value={coverageSearch} onChange={e=>{setCoverageSearch(e.target.value);setCoveragePage(1)}}/><button type="button" className="photo-btn" onClick={exportCoverage}>Export CSV</button><button type="button" className="photo-btn" onClick={onSaved}>Refresh</button></div>
+      <div className="mg-due-chips">{[{k:'all',t:'Total sites',n:coverage.length,c:'all'},{k:'saved',t:'PDF saved',n:saved,c:'ok'},{k:'pending',t:'PDF pending',n:coverage.length-saved,c:'overdue'}].map(k=><button type="button" key={k.k} className={'mg-due-chip '+k.c+(coverageFilter===k.k?' on':'')} onClick={()=>{setCoverageFilter(k.k);setCoveragePage(1)}}><b>{k.n}</b>{k.t}</button>)}</div>
+      <p><b>Coverage: {coverage.length?(100*saved/coverage.length).toFixed(1):'0'}%</b></p><progress style={{width:'100%'}} max={Math.max(1,coverage.length)} value={saved}/>
+      {coverageError&&<p role="alert">{coverageError}</p>}
+      <div className="table-wrap"><table className="mg-bill-table"><thead><tr>{['Site','Grid','DISCO','Selected month PDF','Latest PDF','Account','Action'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{filtered.slice((coveragePage-1)*100,coveragePage*100).map(r=>{const b=pdfs.get(String(r.site.id));return <tr key={r.site.id}><td><b>{r.site.site_code}</b></td><td>{r.site.grid||'—'}</td><td>{r.disco||'—'}</td><td><span className={'mg-due-tag '+(b?'ok':'overdue')}>{b?'Saved':'Pending'}</span></td><td>{monthLabel(r.lastMonth)}</td><td>{r.ref||r.consumer||'Missing'}</td><td>{b?<button type="button" className="photo-btn" onClick={()=>void openCoveragePdf(b)}>View PDF</button>:<button type="button" className="photo-btn" onClick={()=>{setOnlyDue(false);setDisco('all');setView('fetch')}}>Fetch bills</button>}</td></tr>})}</tbody></table></div>
+      <div style={{display:'flex',gap:8,alignItems:'center',marginTop:10}}><button type="button" disabled={coveragePage<=1} onClick={()=>setCoveragePage(p=>p-1)}>Previous</button><span>{filtered.length} sites · Page {coveragePage} / {Math.max(1,Math.ceil(filtered.length/100))}</span><button type="button" disabled={coveragePage*100>=filtered.length} onClick={()=>setCoveragePage(p=>p+1)}>Next</button></div>
+    </>:<>
     <div className="mg-section-title"><Globe size={20} /> Fetch Latest Bills from the DISCO website — {region}</div>
     <p>Press <b>Start</b>. The bill page of the next site opens with its reference number already filled in; you type only the CAPTCHA code and press Enter. The bill is then saved to MeterGuard by itself (reading, units and 12-month history), the tab closes and the next site opens. A bill is saved only when its readings check out against the units printed on it; anything else is kept here for you to check. If a bill page is open but nothing happens, press the green <b>⚡ Save this bill to MeterGuard</b> button at the bottom-right of the bill — keep this page open in another tab.</p>
     {!ext && <div className="mg-bill-note warn mg-fetch-install"><PlugZap size={18} /><div><b>Install the MeterGuard Bill Fetch add-on once (Chrome or Edge).</b>
@@ -245,5 +270,6 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       })}
         {!queue.length && <tr><td colSpan={7} className="mg-bill-empty-row">{onlyDue ? 'No bills due right now.' : 'No sites with a reference number.'}</td></tr>}</tbody></table></div>
     {queue.length > 300 && <small>Showing the first 300 of {queue.length}; they are fetched in this order.</small>}
+    </>}
   </section>;
 }
