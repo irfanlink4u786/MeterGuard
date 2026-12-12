@@ -45,6 +45,7 @@ function summarise(r: Region, hb: HB): Sum | null {
 }
 
 export default function Overall({ client, regions, onBack, onOpen }: { client: SupabaseClient; regions: readonly Region[]; onBack: () => void; onOpen: (region: string) => void }) {
+  const [centralPage,setCentralPage]=useState<'overview'|'rms'>('overview');
   const [data, setData] = useState<Record<string, HB>>({});
   const [acts, setActs] = useState<{ sub_region: string | null; action_type: string; surveillance_status: string; saving_kwh_month: number | null }[]>([]);
   useEffect(() => { void client.from('mg_master_action_impact').select('sub_region,action_type,surveillance_status,saving_kwh_month').limit(10000).then(({ data: d }) => setActs((d ?? []) as typeof acts)); }, [client]);
@@ -66,8 +67,9 @@ export default function Overall({ client, regions, onBack, onOpen }: { client: S
       <button type="button" onClick={onBack}><ArrowLeft size={16} /> Sub-regions</button>
       <div><small>ZONG 5G · METER GUARD</small><h1>Central Overview</h1><p>Latest bills of every sub-region{months.length ? ` (${months.map(monthLabel).join(' / ')})` : ''} against criteria +10%.{loading > 0 ? ` Loading ${loading} sub-region${loading > 1 ? 's' : ''}…` : ''}</p></div>
     </header>
-    <Masters client={client} region="Central-1" centralUpload />
-    <div className="hb">
+    <nav aria-label="Central menu" style={{display:"flex",gap:8,margin:"12px 0",flexWrap:"wrap"}}>{([["overview","Overview"],["rms","RMS Working Uploader"]] as const).map(([key,label])=><button key={key} type="button" aria-pressed={centralPage===key} onClick={()=>setCentralPage(key)} style={{padding:"10px 18px",borderRadius:8,border:"1px solid #bdd5cc",background:centralPage===key?"#104d40":"#fff",color:centralPage===key?"#fff":"#104d40",fontWeight:700}}>{label}</button>)}</nav>
+    <div hidden={centralPage!=="rms"}><Masters client={client} region="Central-1" centralUpload /></div>
+    <div className="hb" hidden={centralPage!=="overview"}>
       <div className="hb-kpis">
         {card('Billed consumption', nf(tot.billed) + ' kWh', `${nf(tot.sites)} sites billed`, 'info')}
         {card('Change vs last month', pct(change), 'same sites, both months', change != null && change > 0 ? 'bad' : 'ok', <TrendingUp size={15} />)}
