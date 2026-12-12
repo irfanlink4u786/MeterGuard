@@ -105,8 +105,9 @@ export default function Masters({ client, region, centralUpload = false }: { cli
       const headers=new Set(Object.keys(raw[0]??{}).map(k=>k.trim().toLowerCase()));
       const missing=['site_id','sub-region','sharing status','kwh','per hour'].filter(k=>!headers.has(k));
       if(missing.length)throw Error('Missing final RMS format columns: '+missing.join(', '));
-      const allAccess=await client.rpc('meter_all_regions');
-      if(allAccess.error)throw allAccess.error;
+      const allAccess=await client.rpc('meter_can_upload_central_rms');
+      if(allAccess.error)throw Error(allAccess.error.message);
+      if(allAccess.data!==true)throw Error('This account is not authorized for Central RMS upload.');
       const [keys,assigned]=await Promise.all([client.rpc('meter_my_region_keys'),client.rpc('meter_my_assigned_codes')]);
       if(keys.error||assigned.error)throw Error(keys.error?.message??assigned.error?.message);
       const regionKeys=new Set<string>((keys.data??[]).map((x:string)=>x.toLowerCase().replace(/[^a-z0-9]/g,'')));
@@ -127,7 +128,7 @@ export default function Masters({ client, region, centralUpload = false }: { cli
       let skipped=0;
       for(const r of raw){
         const get=(name:string)=>{const k=Object.keys(r).find(k=>k.trim().toLowerCase()===name.toLowerCase());return k? r[k]:undefined;};
-        const id=String(get('SITE_ID')??'').trim(), sub=String(get('Sub-Region')??'').trim();
+        const id=String(get('SITE_ID')??'').trim(), sub=String(get('Sub-Region')??'').trim().replace(/^c(?:entral)?[\s-]*([1-6])$/i,'Central-$1');
         if(String(get('Sharing Status')??'').trim().toLowerCase()!=='self sites'){skipped++;continue;}
         const h=Number(get('Per Hour')), m=Number(get('KWH'));
         if(scope.get(id)!==sub||!canWrite(id,sub)||!Number.isFinite(h)||!Number.isFinite(m)||h<=0||m<=0){skipped++;continue;}
