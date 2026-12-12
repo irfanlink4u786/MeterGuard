@@ -259,8 +259,27 @@ export default function BillUpload({ client, region, sites, cycles, onSaved, upl
       item.bill = bill;
       if (!item.site) { const m = siteFromBill(bill); if (m) { item.site = m.site; item.matchedBy = m.by; } }
       if (!item.site) { item.status = 'review'; item.text = `Not linked to a ${region} site yet${bill.consumerId ? ` (consumer ID ${bill.consumerId})` : bill.reference ? ` (ref ${bill.reference})` : ''}. Review it, pick the site once, and its next bills match automatically.`; return; }
-      const ok = bill.verified && !bill.estimated && !bill.note && bill.readingDate && bill.total != null;
-      if (!ok) { item.status = 'review'; item.text = noteFor(bill).text; return; }
+      const matched = siteFromBill(bill);
+      const known = accounts.find(a => a.site_id === item.site!.id);
+      const ids = [accountKey(bill.reference),accountKey(bill.consumerId)].filter(Boolean);
+      const expected = [accountKey(known?.reference_no),accountKey(known?.consumer_id)].filter(Boolean);
+      if ((matched && matched.site.id !== item.site.id) || (ids.length && expected.length && !ids.some(id=>expected.includes(id)))) { item.status='review'; item.text='Account mismatch — confirm site before saving.'; return; }
+      const f = fromBill(bill);
+      const verified = bill.verified && !bill.estimated && !bill.note && !!bill.readingDate && bill.total != null;
+      if (!verified) {
+        const month = f.month || (!item.page ? item.file.name.match(/(20\\d{2}-(?:0[1-9]|1[0-2]))/)?.[1] : undefined);
+        if (!month || !/^\\d{4}-\\d{2}$/.test(month)) { item.status='review'; item.text='Billing month required to retain PDF.'; return; }
+        const existing = await client.from('meter_billing_cycles').select('bill_pdf_path').eq('site_id',item.site.id).eq('billing_month',month+'-01').maybeSingle();
+        if(existing.error) throw Error(existing.error.message);
+        if(existing.data?.bill_pdf_path){item.status='saved';item.text='PDF already retained — existing record preserved.';return;}
+        const path = item.site.id+'/'+month+'-pending-'+crypto.randomUUID()+'.pdf';
+        const up=await client.storage.from('meter-bills').upload(path,pdf,{contentType:'application/pdf'});
+        if(up.error) throw Error(up.error.message);
+        const res=await client.from('meter_billing_cycles').upsert({site_id:item.site.id,billing_month:month+'-01',bill_pdf_path:path,bill_pdf_page:1},{onConflict:'site_id,billing_month'});
+        if(res.error){await client.storage.from('meter-bills').remove([path]);throw Error(res.error.message);}
+        item.status='saved';item.text='Saved — verification pending. PDF retained; unverified readings not applied. '+noteFor(bill).text;saved++;
+        return;
+      }
       item.status = 'saved'; item.text = await storeBill(item.site, pdf, fromBill(bill), bill.history); saved++;
       if (!item.page) rememberSaved(item.file);
     };
@@ -359,7 +378,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved, upl
         {timeFix?.running ? <span>Updating {timeFix.done}/{timeFix.total}… ({timeFix.changed} updated)</span>
           : <button type="button" className="photo-btn" onClick={() => void fixReadingTimes()}>{timeFix ? `Done — ${timeFix.changed} of ${timeFix.total} updated · Run again` : 'Update reading times'}</button>}
       </div>
-      <p>Choose the bill PDFs for {region}, a <b>.zip</b> of them, or a <b>merged PDF</b> with one bill on each page (e.g. LESCO's merged bills). Each bill is matched to its site by the <b>consumer ID or reference number</b> printed on it, or by the site ID in the file name. A bill not yet linked waits for review: pick its site once and the app remembers it for every later month. A bill is saved automatically only when its reading date is found and present − previous × MF matches the units printed on it; every other bill stays below for you to review. Scanned bills take about 7–10 seconds each, so keep this page open.</p>
+      <p>Choose the bill PDFs for {region}, a <b>.zip</b> of them, or a <b>merged PDF</b> with one bill on each page (e.g. LESCO's merged bills). Each bill is matched to its site by the <b>consumer ID or reference number</b> printed on it, or by the site ID in the file name. A bill not yet linked waits for review: pick its site once and the app remembers it for every later month. Matched bills are retained even if reading verification fails. Unverified readings are not applied to forecasts. Scanned bills take about 7–10 seconds each, so keep this page open.</p>
       <label className={'btn mg-bill-bulk-btn' + (bulkRunning ? ' disabled' : '')}><UploadCloud size={16} /> {bulkRunning ? 'Reading bills…' : 'Choose bill PDFs or a .zip'}
         <input type="file" accept="application/pdf,.pdf,.zip,application/zip,application/x-zip-compressed" multiple hidden disabled={bulkRunning} onChange={e => { const fs = [...(e.target.files ?? [])]; e.target.value = ''; if (fs.length) runBulk(fs); }} /></label>
       {bulk.length > 0 && <>
@@ -367,7 +386,7 @@ export default function BillUpload({ client, region, sites, cycles, onSaved, upl
         {bulkRunning && <p className="mg-bill-bulk-hint">Keeps running while you use other tabs. Don't close or reload this page until it finishes.</p>}
         <div className="table-wrap"><table className="mg-bill-table"><thead><tr><th>File</th><th>Site</th><th>Status</th><th>Result</th><th /></tr></thead>
           <tbody>{bulk.map((x, i) => <tr key={i} className={'bulk-' + x.status}><td>{x.file.name}{x.page ? <small> · bill {x.page} of {x.pages}</small> : null}</td><td>{x.site?.site_code ?? '—'}{x.matchedBy ? <small>by {x.matchedBy}</small> : null}</td><td><span className={'mg-bill-tag ' + x.status}>{x.status === 'review' ? 'Review' : x.status === 'saved' ? 'Saved' : x.status === 'error' ? 'Failed' : x.status === 'reading' ? 'Reading' : 'Waiting'}</span></td><td className="mg-bill-result">{x.text}</td>
-            <td>{(x.status === 'review' || x.status === 'error') && <button type="button" className="photo-btn" disabled={bulkRunning} onClick={() => { setReviewing(x); setUploadMode('single'); choose(x.file, x.bill ? { bill: x.bill, site: x.site, page: x.page } : undefined); document.querySelector('.mg-bill-upload')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}>Review</button>}</td></tr>)}</tbody></table></div>
+            <td>{(x.status === 'review' || x.status === 'error' || x.text.startsWith('Saved — verification pending')) && <button type="button" className="photo-btn" disabled={bulkRunning} onClick={() => { setReviewing(x); setUploadMode('single'); choose(x.file, x.bill ? { bill: x.bill, site: x.site, page: x.page } : undefined); document.querySelector('.mg-bill-upload')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}>Review</button>}</td></tr>)}</tbody></table></div>
       </>}
       </>}
     </section>
