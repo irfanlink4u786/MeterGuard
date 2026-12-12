@@ -94,6 +94,37 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
     } catch (e) { setImp({ kind: 'err', text: 'Import failed: ' + (e instanceof Error ? e.message : String(e)) }); }
   }
 
+  async function importRms(file: File) {
+    setImp({kind:'info',text:'Reading '+file.name+'…'});
+    try {
+      const raw=await readTable(file);
+      const scope=new Set(rows.map(r=>String(r.site_id)));
+      const map=new Map<string,{site_id:string,hourly:number,monthly:number}>();
+      let skipped=0;
+      for(const r of raw){
+        const get=(name:string)=>{const k=Object.keys(r).find(k=>k.trim().toLowerCase()===name.toLowerCase());return k? r[k]:undefined;};
+        const id=String(get('Name')??'').trim(), sub=String(get('SubRegion')??'').trim();
+        const h=Number(get('Per Hour(RMS)')), m=Number(get('RMS Criteria'));
+        if(!scope.has(id)||sub!==region||!Number.isFinite(h)||!Number.isFinite(m)||h<=0||m<=0){skipped++;continue;}
+        const old=map.get(id);if(old&&(old.hourly!==h||old.monthly!==m))throw Error('Conflicting duplicate Site ID '+id);
+        map.set(id,{site_id:id,hourly:h,monthly:m});
+      }
+      const list=[...map.values()];
+      if(!list.length)throw Error('No valid matching rows. Required headers: Name, SubRegion, RMS Criteria, Per Hour(RMS).');
+      if(!confirm('Import RMS working for '+list.length+' sites in '+region+'? '+skipped+' rows skipped. Existing values for matched sites will be updated.')){setImp(null);return;}
+      let done=0;
+      for(let i=0;i<list.length;i+=100){
+        const batch=list.slice(i,i+100), now=new Date().toISOString();
+        const a=await client.from('meter_rms_criteria').upsert(batch.map(r=>({site_code:r.site_id,hourly_kwh:r.hourly,updated_at:now})),{onConflict:'site_code'});
+        if(a.error)throw Error('Hourly import stopped after '+done+' complete sites: '+a.error.message);
+        const b=await client.from('mg_master_rms_consumption').upsert(batch.map(r=>({site_id:r.site_id,rms_kwh:r.monthly,source:'RMS Working Excel',updated_at:now})),{onConflict:'site_id'});
+        if(b.error)throw Error('Monthly import stopped after '+done+' complete sites; latest hourly batch may already be saved: '+b.error.message);
+        done+=batch.length;
+      }
+      setImp({kind:'ok',text:done+' RMS sites updated; '+skipped+' rows skipped.'});setReload(x=>x+1);
+    }catch(e){setImp({kind:'err',text:'RMS import: '+(e instanceof Error?e.message:String(e))});setReload(x=>x+1);}
+  }
+
   useEffect(() => {
     let live = true; setBusy(true); setErr(''); setRows([]); setPick(''); setQ('');
     (async () => {
@@ -145,6 +176,7 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
     </div>
     <div className="mg-due-tools">
       <label className="mg-masters-search"><Search size={15} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Site ID or grid" /></label>
+      {kind === 'rms' && <label className="photo-btn" style={{cursor:'pointer',display:'inline-flex',alignItems:'center',gap:6}}><Upload size={16}/> Upload RMS Working <input type="file" accept=".xlsx,.csv" hidden disabled={busy||imp?.kind==='info'||!!err} onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void importRms(f);}}/></label>}
       {kind === 'hq' && <>
         <button type="button" className="photo-btn" disabled={!rows.length} onClick={() => void criteriaTemplate()}><FileSpreadsheet size={16} /> Criteria template</button>
         <label className="photo-btn" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}><Upload size={16} /> Import criteria
