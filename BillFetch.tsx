@@ -144,7 +144,21 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       setRow(r.site.id, { status: 'same', month, text: `The DISCO still shows the ${monthLabel(month)} bill — already in MeterGuard. Try again after the new bill is issued.` }); return;
     }
     const ok = bill.verified && !bill.estimated && !bill.note && bill.readingDate && bill.total != null && month;
-    if (!ok) { setRow(r.site.id, { status: 'review', month: month ?? undefined, text: (bill.note || 'Readings could not be checked against the units on the bill.') + ' Download it and save it through Bulk Bill Upload after checking.' }); return; }
+    if (!ok) {
+      if (!month || !/^\d{4}-\d{2}$/.test(month)) {setRow(r.site.id,{status:'review',text:'Billing month could not be identified; confirm month before saving.'});return;}
+      try {
+        const existing=await client.from('meter_billing_cycles').select('bill_pdf_path').eq('site_id',r.site.id).eq('billing_month',month+'-01').maybeSingle();
+        if(existing.error)throw Error(existing.error.message);
+        if(existing.data?.bill_pdf_path){setRow(r.site.id,{status:'same',month,text:'PDF already retained.'});return;}
+        const path=r.site.id+'/'+month+'-pending-'+crypto.randomUUID()+'.pdf';
+        const up=await client.storage.from('meter-bills').upload(path,file,{contentType:'application/pdf'});
+        if(up.error)throw Error(up.error.message);
+        const res=await client.from('meter_billing_cycles').upsert({site_id:r.site.id,billing_month:month+'-01',bill_pdf_path:path,bill_pdf_page:1},{onConflict:'site_id,billing_month'});
+        if(res.error){await client.storage.from('meter-bills').remove([path]);throw Error(res.error.message);}
+        setRow(r.site.id,{status:'saved',month,text:'Saved — verification pending. PDF retained; unverified readings not applied.'});onSaved();
+      } catch(e){setRow(r.site.id,{status:'error',text:e instanceof Error?e.message:String(e)});}
+      return;
+    }
     try {
       const path = `${r.site.id}/${month}-${crypto.randomUUID().slice(0, 8)}.pdf`;
       const up = await client.storage.from('meter-bills').upload(path, file, { contentType: 'application/pdf', upsert: false });
