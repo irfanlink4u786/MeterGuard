@@ -41,7 +41,10 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
     const t = setTimeout(async () => {
       const { data } = await client.from('meter_sites').select('id,site_code,site_name,grid,sub_region,cluster_owner,monthly_limit,disco,revenue_category,priority')
         .or(`site_code.ilike.${term.replace(/[%,()]/g, '')}%,site_name.ilike.%${term.replace(/[%,()]/g, '')}%`).order('site_code').limit(12);
-      if (alive) setMatches((data as Site[]) ?? []);
+      const candidates=(data as Site[]) ?? [];
+      if(!candidates.length){if(alive)setMatches([]);return;}
+      const allowed=await client.from('mg_site_db').select('site_id').in('site_id',candidates.map(x=>x.site_code));
+      if(alive){const ids=new Set((allowed.data??[]).map(x=>String(x.site_id)));setMatches(allowed.error?[]:candidates.filter(x=>ids.has(x.site_code)));if(allowed.error)setErr('Unable to verify CMPAK site scope.');else if(!candidates.some(x=>ids.has(x.site_code)))setErr('Site outside CMPAK billing scope.');else setErr('');}
     }, 250);
     return () => { alive = false; clearTimeout(t); };
   }, [q, client]);
@@ -62,6 +65,9 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
   }
 
   async function open(s: Site) {
+    setSite(null);setRows([]);setAccounts([]);setCycles([]);setReadings([]);
+    const allowed=await client.from('mg_site_db').select('site_id').eq('site_id',s.site_code).maybeSingle();
+    if(allowed.error||!allowed.data){setMatches([]);setErr(allowed.error?'Unable to verify CMPAK site scope.':'Site outside CMPAK billing scope.');return;}
     setSite(s); setMatches([]); setQ(s.site_code); setErr(''); setBusy(true); setPdfUrl(null); setDlUrl(null); setHistNote('');
     try {
       const from = START + '-01';
@@ -122,7 +128,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
   return <section className="mg-site-query">
     <div className="mg-sq-search">
       <Search size={18} />
-      <input value={q} onChange={e => setQ(e.target.value)} placeholder={`Search site ID or name · ${region}`} autoFocus />
+      <input value={q} onChange={e => {setQ(e.target.value);setSite(null);setErr('');setMatches([]);}} placeholder={`Search site ID or name · ${region}`} autoFocus />
       {matches.length > 0 && <ul className="mg-sq-matches">{matches.map(m => <li key={m.id}><button type="button" onClick={() => open(m)}><strong>{m.site_code}</strong> {m.site_name ?? ''} <span>{m.sub_region} · {m.grid ?? ''}</span></button></li>)}</ul>}
     </div>
     {err && <p className="mg-sq-err">{err}</p>}
