@@ -31,9 +31,9 @@ const MASTERS: Record<Kind, { title: string; view: string; note: string; cols: C
   },
   hq: {
     title: 'HQ Criteria Units master', view: 'mg_master_hq_criteria', filter: 'applied_basis', order: 'site_id',
-    note: 'All criteria values per site and the one MeterGuard applies: HQ locked → HQ limit → HQ final (Site Wise Working) → RMS → 3-month average.',
+    note: 'Latest available billed kWh vs HQ locked criteria (no +10% tolerance). Missing criteria or bills are shown separately. Existing applied criteria remain unchanged.',
     cols: [{ key: 'site_id', label: 'Site' }, { key: 'grid', label: 'Grid' }, { key: 'team_leader', label: 'Team Lead' }, { key: 'hq_locked_kwh', label: 'HQ locked kWh', num: true },
-      { key: 'hq_limit_kwh', label: 'HQ limit kWh', num: true }, { key: 'hq_final_kwh', label: 'HQ final kWh', num: true }, { key: 'hq_final_month', label: 'HQ final month' },
+      { key: 'latest_bill_month', label: 'Latest bill' }, { key: 'latest_billed_kwh', label: 'Billed kWh', num: true }, { key: 'hq_excess', label: 'Excess kWh', num: true }, { key: 'hq_variance', label: 'Variance %', num: true, d: 2 }, { key: 'hq_status', label: 'HQ Locked status' }, { key: 'hq_limit_kwh', label: 'HQ limit kWh', num: true }, { key: 'hq_final_kwh', label: 'HQ final kWh', num: true }, { key: 'hq_final_month', label: 'HQ final month' },
       { key: 'rms_monthly_kwh', label: 'RMS kWh', num: true }, { key: 'applied_criteria_kwh', label: 'Applied criteria kWh', num: true }, { key: 'applied_basis', label: 'Applied basis' },
       { key: 'hq_site_category', label: 'HQ category' }],
   },
@@ -158,9 +158,24 @@ export default function Masters({ client, region, centralUpload = false }: { cli
     (async () => {
       const all: Row[] = [];
       for (let from = 0; ; from += 1000) {
-        const { data, error } = await client.from(m.view).select(m.cols.map(c => c.key).concat(m.filter).filter((v, i, a) => a.indexOf(v) === i).join(',')).eq('sub_region', region).order(m.order, { ascending: ['site_id', 'visit1_required_by'].includes(m.order), nullsFirst: false }).range(from, from + 999);
+        const { data, error } = await client.from(m.view).select(m.cols.map(c => c.key).filter(k=>kind!=='hq'||!['latest_bill_month','latest_billed_kwh','hq_excess','hq_variance','hq_status'].includes(k)).concat(m.filter).filter((v, i, a) => a.indexOf(v) === i).join(',')).eq('sub_region', region).order(m.order, { ascending: ['site_id', 'visit1_required_by'].includes(m.order), nullsFirst: false }).range(from, from + 999);
         if (error) { if (live) setErr(error.message); break; }
         all.push(...((data ?? []) as unknown as Row[])); if (!data || data.length < 1000) break;
+      }
+      if(kind==='hq'){
+        const bills=new Map<string,Row>();
+        for(let offset=0;;offset+=1000){
+          const res=await client.from('mg_billing_by_site').select('site_id,billing_month,billed_kwh').eq('sub_region',region).not('billed_kwh','is',null).order('billing_month',{ascending:false}).order('site_id').range(offset,offset+999);
+          if(res.error){if(live){setErr(res.error.message);setBusy(false);}return;}
+          for(const b of res.data??[])if(!bills.has(String(b.site_id)))bills.set(String(b.site_id),b);
+          if((res.data??[]).length<1000)break;
+        }
+        for(const r of all){const b=bills.get(String(r.site_id)), locked=Number(r.hq_locked_kwh), actual=b?.billed_kwh;
+          r.latest_bill_month=b?.billing_month??null;r.latest_billed_kwh=actual??null;
+          r.hq_status=!(locked>0)?'HQ Locked missing':actual==null?'No bill':Number(actual)>locked?'Above HQ Locked':'Within HQ Locked';
+          r.hq_excess=locked>0&&actual!=null?Math.max(0,Number(actual)-locked):null;
+          r.hq_variance=locked>0&&actual!=null?(Number(actual)-locked)/locked*100:null;
+        }
       }
       if (live) { setRows(all); setBusy(false); if (kind === 'high') setPick(String(all.map(r => r.bill_month).sort().pop() ?? '')); }
     })();
@@ -177,8 +192,8 @@ export default function Masters({ client, region, centralUpload = false }: { cli
     return [...bySite.values()].sort((a,b)=>Number(b.excess_kwh)-Number(a.excess_kwh));
   };
   const allCount = kind === 'high' ? new Set(rows.map(r=>String(r.site_id))).size : rows.length;
-  const options = useMemo(() => { const c = new Map<string, number>(); const seen = new Set<string>(); for (const r of rows) { const k = String(r[m.filter] ?? '—'); const id = JSON.stringify([k,String(r.site_id)]); if(kind==='high' && seen.has(id)) continue; seen.add(id); c.set(k, (c.get(k) ?? 0) + 1); } return [...c].sort((a, b) => kind === 'high' ? b[0].localeCompare(a[0]) : b[1] - a[1]); }, [rows, m, kind]);
-  const shown = useMemo(() => { const filtered = rows.filter(r => (!pick || String(r[m.filter] ?? '—') === pick) && (!q || String(r.site_id).includes(q.trim()) || String(r.grid ?? '').toLowerCase().includes(q.trim().toLowerCase()))); return kind === 'high' ? uniqueHigh(filtered) : filtered; }, [rows, pick, q, m, kind]);
+  const options = useMemo(() => { const c = new Map<string, number>(); const seen = new Set<string>(); for (const r of rows) { const k = String(r[kind==='hq'?'hq_status':m.filter] ?? '—'); const id = JSON.stringify([k,String(r.site_id)]); if(kind==='high' && seen.has(id)) continue; seen.add(id); c.set(k, (c.get(k) ?? 0) + 1); } return [...c].sort((a, b) => kind === 'high' ? b[0].localeCompare(a[0]) : b[1] - a[1]); }, [rows, m, kind]);
+  const shown = useMemo(() => { const filtered = rows.filter(r => (!pick || (pick==='HQ Locked available'?Number(r.hq_locked_kwh)>0:String(r[kind==='hq'?'hq_status':m.filter] ?? '—') === pick)) && (!q || String(r.site_id).includes(q.trim()) || String(r.grid ?? '').toLowerCase().includes(q.trim().toLowerCase()))); return kind === 'high' ? uniqueHigh(filtered) : kind==='hq'?filtered.sort((a,b)=>Number(b.hq_excess??0)-Number(a.hq_excess??0)):filtered; }, [rows, pick, q, m, kind]);
 
   async function exportXlsx() {
     const ExcelJS = (await import('exceljs')).default;
@@ -201,7 +216,8 @@ export default function Masters({ client, region, centralUpload = false }: { cli
     <p className="hb-note">{m.note}</p>
     <div className="mg-due-chips">
       <button type="button" className={'mg-due-chip all' + (!pick ? ' on' : '')} onClick={() => setPick('')}><b>{allCount.toLocaleString()}</b>{kind === 'high' ? 'All unique sites' : 'All'}</button>
-      {options.slice(0, kind === 'high' ? 13 : 8).map(([k, n]) => <button key={k} type="button" className={'mg-due-chip' + (pick === k ? ' on' : '')} onClick={() => setPick(pick === k ? '' : k)}><b>{n.toLocaleString()}</b>{kind === 'high' ? fmt({ key: 'bill_month', label: '' }, k) : k}</button>)}
+      {kind==='hq'&&<button type="button" className={'mg-due-chip'+(pick==='HQ Locked available'?' on':'')} onClick={()=>setPick('HQ Locked available')}><b>{rows.filter(r=>Number(r.hq_locked_kwh)>0).length}</b>HQ Locked available</button>}
+      {options.slice(0, kind === 'high' ? 13 : 8).map(([k, n]) => <button key={k} type="button" style={kind==='hq'?{color:k==='Above HQ Locked'?'#b42318':k==='Within HQ Locked'?'#087443':undefined}:undefined} className={'mg-due-chip' + (pick === k ? ' on' : '')} onClick={() => setPick(pick === k ? '' : k)}><b>{n.toLocaleString()}</b>{kind === 'high' ? fmt({ key: 'bill_month', label: '' }, k) : k}</button>)}
     </div>
     <div className="mg-due-tools">
       <label className="mg-masters-search"><Search size={15} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Site ID or grid" /></label>
@@ -217,7 +233,7 @@ export default function Masters({ client, region, centralUpload = false }: { cli
     {err && <div className="mg-bill-note err">{err}</div>}
     <div className="table-wrap"><table className="mg-bill-table"><thead><tr>{m.cols.map(c => <th key={c.key}>{c.label}</th>)}</tr></thead>
       <tbody>{busy ? <tr><td colSpan={m.cols.length} className="mg-bill-empty-row">Loading…</td></tr>
-        : shown.slice(0, 500).map((r, i) => <tr key={String(r.site_id) + String(r.bill_month ?? '') + i}>{m.cols.map(c => <td key={c.key} className={(c.key === 'excess_kwh' || (c.key === 'rms_status' && r[c.key] === 'Above RMS +10%') || (c.key === 'excess_vs_rms_kwh' && Number(r[c.key]) > 0) || (c.key === 'visit_status' && /overdue/.test(String(r[c.key])))) ? 'bad' : (c.key === 'visit_status' && /done/.test(String(r[c.key]))) ? 'ok' : ''}>{c.key === 'site_id' ? <b>{fmt(c, r[c.key])}</b> : fmt(c, r[c.key])}</td>)}</tr>)}
+        : shown.slice(0, 500).map((r, i) => <tr key={String(r.site_id) + String(r.bill_month ?? '') + i}>{m.cols.map(c => <td key={c.key} className={((c.key==='hq_status'&&r[c.key]==='Above HQ Locked') || (c.key==='hq_excess'&&Number(r[c.key])>0) || c.key === 'excess_kwh' || (c.key === 'rms_status' && r[c.key] === 'Above RMS +10%') || (c.key === 'excess_vs_rms_kwh' && Number(r[c.key]) > 0) || (c.key === 'visit_status' && /overdue/.test(String(r[c.key])))) ? 'bad' : (c.key === 'visit_status' && /done/.test(String(r[c.key]))) ? 'ok' : ''}>{c.key === 'site_id' ? <b>{fmt(c, r[c.key])}</b> : fmt(c, r[c.key])}</td>)}</tr>)}
         {!busy && !shown.length && <tr><td colSpan={m.cols.length} className="mg-bill-empty-row">No rows.</td></tr>}</tbody></table></div>
     {shown.length > 500 && <small>Showing 500 of {shown.length.toLocaleString()} — the Excel export has all rows.</small>}
   </section>;
