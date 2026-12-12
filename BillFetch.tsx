@@ -7,7 +7,7 @@ import { dayIn } from './readingDates';
 
 type Account = { site_id: string; consumer_id: string | null; reference_no: string | null; ru?: string | null; disco?: string | null };
 type Status = 'pending' | 'opened' | 'captcha' | 'reading' | 'saved' | 'same' | 'review' | 'error' | 'skipped';
-type Row = { site: BillSite; disco: string; ref: string | null; consumer: string | null; ru: string; lastMonth: string | null; dueMonth: string | null; missing: number };
+type Row = { site: BillSite; disco: string; ref: string | null; consumer: string | null; ru: string; lastMonth: string | null; pendingPdf?: BillCycle; latestPdf?: BillCycle; dueMonth: string | null; missing: number };
 type State = { status: Status; text: string; file?: File; month?: string };
 
 const DAY = 864e5, ISSUE_LAG = 5;
@@ -67,14 +67,14 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   // Bills saved since the page loaded (Bulk Upload, Fetch, Save-this-bill) count straight away.
   const [fresh, setFresh] = useState<BillCycle[]>([]);
   useEffect(() => {
-    const on = (e: Event) => { const d = (e as CustomEvent).detail as BillCycle; if (d?.site_id && d.reading_date) setFresh(x => [...x, d]); };
+    const on = (e: Event) => { const d = (e as CustomEvent).detail as BillCycle; if (d?.site_id && d.bill_pdf_path) setFresh(x => [...x, d]); };
     window.addEventListener('mg-bill-saved', on);
     return () => window.removeEventListener('mg-bill-saved', on);
   }, []);
   // Every site with its DISCO account and the latest bill that should be out by today.
   const rows = useMemo(() => {
     const now = Date.now(), acc = new Map(accounts.map(a => [a.site_id, a]));
-    const last = new Map<string, BillCycle>();
+    const last = new Map<string, BillCycle>(); const latestPdf = new Map<string,BillCycle>(); for(const c of [...cycles,...fresh]){if(!c.bill_pdf_path)continue;const p=latestPdf.get(c.site_id);if(!p||c.billing_month>=p.billing_month)latestPdf.set(c.site_id,c);}
     for (const c of [...cycles.filter(c => c.bill_pdf_path), ...fresh]) { if (!c.reading_date) continue; const p = last.get(c.site_id); if (!p || Date.parse(c.reading_date) > Date.parse(p.reading_date!)) last.set(c.site_id, c); }
     return sites.map(s => {
       const a = acc.get(s.id), c = last.get(s.id);
@@ -89,13 +89,13 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
         }
       }
       const ref = a?.reference_no && a.reference_no.length === 14 ? a.reference_no : null;
-      return { site: s, disco: d, ref, consumer: a?.consumer_id ?? null, ru: (a?.ru || 'U').toUpperCase(), lastMonth: c?.billing_month ?? null, dueMonth, missing: c ? missing : 1 } as Row;
+      return { site: s, disco: d, ref, consumer: a?.consumer_id ?? null, ru: (a?.ru || 'U').toUpperCase(), lastMonth: c?.billing_month ?? null, latestPdf:latestPdf.get(s.id), pendingPdf:latestPdf.get(s.id)?.reading_date?undefined:latestPdf.get(s.id), dueMonth, missing: c ? missing : 1 } as Row;
     }).sort((x, y) => y.missing - x.missing || x.site.site_code.localeCompare(y.site.site_code, undefined, { numeric: true }));
   }, [sites, cycles, fresh, accounts, siteDisco, regionDisco]);
 
   const fetchable = (r: Row) => WEB_DISCOS.has(r.disco) && (r.disco === 'LESCO' ? !!(r.consumer || r.ref) : !!r.ref);
   const discos = useMemo(() => [...new Set(rows.filter(fetchable).map(r => r.disco))].sort(), [rows]);
-  const queue = useMemo(() => rows.filter(r => (fetchable(r) || (r.disco !== 'SUB-METER' && !r.ref && !r.consumer)) && (!onlyDue || r.missing > 0 || (state[r.site.id] && !['saved', 'same', 'pending'].includes(state[r.site.id]!.status))) && (disco === 'all' || r.disco === disco)), [rows, onlyDue, disco, state]);
+  const queue = useMemo(() => rows.filter(r => (fetchable(r) || (r.disco !== 'SUB-METER' && !r.ref && !r.consumer)) && (!onlyDue || !!r.pendingPdf || r.missing > 0 || (state[r.site.id] && !['saved', 'same', 'pending'].includes(state[r.site.id]!.status))) && (disco === 'all' || r.disco === disco)), [rows, onlyDue, disco, state]);
   const noAccount = rows.filter(r => !fetchable(r)).length;
   useEffect(() => { queueRef.current = queue; }, [queue]);
   const [acctInput, setAcctInput] = useState<Record<string, string>>({});
@@ -124,12 +124,12 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   function next() {
     if (!runningRef.current) return;
     const done = new Set(['saved', 'same', 'review', 'error', 'skipped']);
-    const r = queueRef.current.find(x => fetchable(x) && !done.has(stateRef.current[x.site.id]?.status ?? '') && x.site.id !== currentRef.current);
+    const r = queueRef.current.find(x => !x.pendingPdf && fetchable(x) && !done.has(stateRef.current[x.site.id]?.status ?? '') && x.site.id !== currentRef.current);
     if (r) setTimeout(() => open(r), 600); else { runningRef.current = false; setRunning(false); currentRef.current = null; setCurrent(null); }
   }
 
   /** Saves a fetched bill against its site when it checks out; otherwise keeps it for review. */
-  async function handle(r: Row, file: File, read?: Awaited<ReturnType<typeof readBillPdf>>) {
+  async function handle(r: Row, file: File, read?: Awaited<ReturnType<typeof readBillPdf>>, retained?: BillCycle) {
     setRow(r.site.id, { status: 'reading', text: 'Reading the bill…', file });
     let bill: Awaited<ReturnType<typeof readBillPdf>>;
     try { bill = read ?? await readBillPdf(file, t => setRow(r.site.id, { text: t })); }
@@ -140,11 +140,14 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     if (ids.length && known.length && !ids.some(i => known.includes(i))) {
       setRow(r.site.id, { status: 'review', month: month ?? undefined, text: `This bill is for ${bill.reference ? 'ref ' + bill.reference : 'consumer ' + bill.consumerId}, not site ${r.site.site_code}'s account. Not saved.` }); return;
     }
-    if (month && r.lastMonth && month <= r.lastMonth.slice(0, 7)) {
+    if (!retained && month && r.lastMonth && month <= r.lastMonth.slice(0, 7)) {
       setRow(r.site.id, { status: 'same', month, text: `The DISCO still shows the ${monthLabel(month)} bill — already in MeterGuard. Try again after the new bill is issued.` }); return;
     }
+    if(retained && (month!==retained.billing_month.slice(0,7)||!ids.some(i=>known.includes(i)))){setRow(r.site.id,{status:'review',text:'Saved PDF: account or billing month could not be confirmed.'});return;}
     const ok = bill.verified && !bill.estimated && !bill.note && bill.readingDate && bill.total != null && month;
     if (!ok) {
+      const reason=bill.note || [!bill.verified?'Units validation failed':'',bill.estimated?'Estimated readings':'',!bill.readingDate?'Reading date missing':'',bill.total==null?'Register missing':''].filter(Boolean).join('; ') || 'Validation incomplete';
+      if(retained){setRow(r.site.id,{status:'review',text:'PDF saved — '+reason});return;}
       if (!month || !/^\d{4}-\d{2}$/.test(month)) {setRow(r.site.id,{status:'review',text:'Billing month could not be identified; confirm month before saving.'});return;}
       try {
         const existing=await client.from('meter_billing_cycles').select('bill_pdf_path').eq('site_id',r.site.id).eq('billing_month',month+'-01').maybeSingle();
@@ -155,21 +158,20 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
         if(up.error)throw Error(up.error.message);
         const res=await client.from('meter_billing_cycles').upsert({site_id:r.site.id,billing_month:month+'-01',bill_pdf_path:path,bill_pdf_page:1},{onConflict:'site_id,billing_month'});
         if(res.error){await client.storage.from('meter-bills').remove([path]);throw Error(res.error.message);}
-        setRow(r.site.id,{status:'saved',month,text:'Saved — verification pending. PDF retained; unverified readings not applied.'});onSaved();
+        setFresh(x=>[...x,{site_id:r.site.id,billing_month:month+'-01',bill_pdf_path:path,reading_date:null} as BillCycle]);setRow(r.site.id,{status:'review',month,text:'PDF saved — '+reason});onSaved();
       } catch(e){setRow(r.site.id,{status:'error',text:e instanceof Error?e.message:String(e)});}
       return;
     }
     try {
-      const path = `${r.site.id}/${month}-${crypto.randomUUID().slice(0, 8)}.pdf`;
-      const up = await client.storage.from('meter-bills').upload(path, file, { contentType: 'application/pdf', upsert: false });
-      if (up.error) throw Error('PDF upload failed: ' + up.error.message);
+      const path = retained?.bill_pdf_path || `${r.site.id}/${month}-${crypto.randomUUID().slice(0, 8)}.pdf`;
+      if(!retained){const up = await client.storage.from('meter-bills').upload(path, file, { contentType: 'application/pdf', upsert: false });if(up.error)throw Error('PDF upload failed: '+up.error.message);}
       const readingAt = new Date(`${bill.readingDate}T${bill.readingTime ?? '12:00'}:00+05:00`).toISOString();
       const res = await client.from('meter_billing_cycles').upsert({
         site_id: r.site.id, billing_month: month + '-01', reading_date: readingAt, issuance_date: bill.issueDate || null,
         baseline_total: bill.total, baseline_peak: bill.peak, baseline_offpeak: bill.offPeak, multiplier: bill.mf ?? 1, last_billed_kwh: bill.units,
         consumer_id: bill.reference?.trim() || r.ref, bill_pdf_path: path, bill_pdf_page: 1,
       }, { onConflict: 'site_id,billing_month' });
-      if (res.error) { await client.storage.from('meter-bills').remove([path]); throw Error(res.error.message); }
+      if (res.error) { if(!retained)await client.storage.from('meter-bills').remove([path]); throw Error(res.error.message); }
       window.dispatchEvent(new CustomEvent('mg-bill-saved', { detail: { site_id: r.site.id, billing_month: month + '-01', reading_date: readingAt, bill_pdf_path: path } }));
       if (bill.history?.length) await client.from('meter_bill_history_lines').upsert(bill.history.map(h => ({ site_id: r.site.id, month: h.month + '-01', kwh: h.kwh, mdi: h.mdi, bill_amount: h.bill, payment: h.payment, from_bill_month: month + '-01', updated_at: new Date().toISOString() })), { onConflict: 'site_id,month' });
       setRow(r.site.id, { status: 'saved', month, text: `${monthLabel(month)} bill saved: read ${bill.readingDate}, total register ${nf(bill.total, 2)}, ${nf(bill.units)} units${bill.history?.length ? `, ${bill.history.length}-month history` : ''}. Reading date master updated (next reading ~${bill.readingDate!.slice(8)} of next month).` });
@@ -177,6 +179,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     } catch (e) { setRow(r.site.id, { status: 'error', text: e instanceof Error ? e.message : String(e) }); }
   }
 
+  async function retrySaved(r:Row){const b=r.pendingPdf;if(!b?.bill_pdf_path)return;setRow(r.site.id,{status:'reading',text:'Reprocessing saved PDF…'});try{const {data,error}=await client.storage.from('meter-bills').download(b.bill_pdf_path);if(error||!data)throw Error(error?.message||'PDF unavailable');await handle(r,new File([data],'Bill_'+r.site.site_code+'.pdf',{type:'application/pdf'}),undefined,b);}catch(e){setRow(r.site.id,{status:'review',text:String(e)});}}
   /** A bill saved with the "Save this bill to MeterGuard" button: the site is found from the bill's own account numbers. */
   async function manual(file: File) {
     setNotice({ kind: 'info', text: 'Bill received from the DISCO page — reading it…' });
@@ -259,7 +262,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       <div className="coverage-progress"><div className="coverage-progress-head"><b>Selected month PDF coverage</b><strong>{coverage.length?(100*saved/coverage.length).toFixed(1):'0'}% · {saved} / {coverage.length}</strong></div><div className="coverage-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={coverage.length?100*saved/coverage.length:0}><div style={{width:(coverage.length?100*saved/coverage.length:0)+'%'}}/></div></div>
       {coverageError&&<p role="alert">{coverageError}</p>}
       <p style={{fontSize:12}}>🟢 Saved (click to view PDF) · 🟡 Awaiting estimated availability · 🔴 Overdue · ⚪ No earlier PDF / date unknown</p>
-      <div className="table-wrap"><table className="mg-bill-table coverage-table"><thead><tr>{['Site','Grid',...months.map(monthLabel),'Latest PDF','Expected availability','Selected month status'].map((t,i)=><th key={i}>{t}</th>)}</tr></thead><tbody>{filtered.slice((coveragePage-1)*100,coveragePage*100).map(r=>{const st=statusFor(r,coverageMonth);return <tr key={r.site.id}><td><b>{r.site.site_code}</b></td><td>{r.site.grid||'—'}</td>{months.map(m=>{const b=pdfs.get(String(r.site.id)+'|'+m),v=statusFor(r,m);return <td key={m}>{b?<button type="button" className="coverage-cell saved" title={monthLabel(m)+' PDF'} onClick={()=>void openCoveragePdf(b)}>✓ Saved</button>:<span className={'coverage-cell '+v.kind} title={v.label+' · '+dateLabel(v.due)}>{v.kind==='waiting'?'Awaiting':v.kind==='overdue'?'Overdue':'—'}</span>}</td>})}<td>{monthLabel(r.lastMonth)}</td><td>{dateLabel(st.due)}</td><td><span className={'coverage-cell '+st.kind}>{st.label}</span></td></tr>})}</tbody></table></div>
+      <div className="table-wrap"><table className="mg-bill-table coverage-table"><thead><tr>{['Site','Grid',...months.map(monthLabel),'Latest PDF','Expected availability','Selected month status'].map((t,i)=><th key={i}>{t}</th>)}</tr></thead><tbody>{filtered.slice((coveragePage-1)*100,coveragePage*100).map(r=>{const st=statusFor(r,coverageMonth);return <tr key={r.site.id}><td><b>{r.site.site_code}</b></td><td>{r.site.grid||'—'}</td>{months.map(m=>{const b=pdfs.get(String(r.site.id)+'|'+m),v=statusFor(r,m);return <td key={m}>{b?<button type="button" className="coverage-cell saved" title={monthLabel(m)+' PDF'} onClick={()=>void openCoveragePdf(b)}>✓ Saved</button>:<span className={'coverage-cell '+v.kind} title={v.label+' · '+dateLabel(v.due)}>{v.kind==='waiting'?'Awaiting':v.kind==='overdue'?'Overdue':'—'}</span>}</td>})}<td>{monthLabel(r.latestPdf?.billing_month ?? r.lastMonth)}</td><td>{dateLabel(st.due)}</td><td><span className={'coverage-cell '+st.kind}>{st.label}</span></td></tr>})}</tbody></table></div>
       <div style={{display:'flex',gap:8,alignItems:'center',marginTop:10}}><button type="button" disabled={coveragePage<=1} onClick={()=>setCoveragePage(p=>p-1)}>Previous</button><span>{filtered.length} sites · Page {coveragePage} / {Math.max(1,Math.ceil(filtered.length/100))}</span><button type="button" disabled={coveragePage*100>=filtered.length} onClick={()=>setCoveragePage(p=>p+1)}>Next</button></div>
     </>:<>
     <div className="mg-section-title"><Globe size={20} /> Fetch Latest Bills from the DISCO website — {region}</div>
@@ -295,9 +298,9 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
                 {!WEB_DISCOS.has(r.disco) && <select value={acctDisco[r.site.id] ?? regionDisco ?? ''} onChange={e => setAcctDisco(m => ({ ...m, [r.site.id]: e.target.value }))}><option value="">DISCO…</option>{[...WEB_DISCOS].map(d => <option key={d}>{d}</option>)}</select>}
                 {acctMsg[r.site.id] && <small className="bad">{acctMsg[r.site.id]}</small>}</div>}</td>
           <td>{r.lastMonth ? monthLabel(r.lastMonth) : '— no PDF'}</td>
-          <td>{r.dueMonth ? monthLabel(r.dueMonth) : r.lastMonth ? 'Not yet' : 'No bill PDF yet'}{r.missing > 1 && <small>{r.missing} bills behind</small>}</td>
-          <td><span className={'mg-due-tag ' + ({ saved: 'ok', same: 'due', review: 'overdue', error: 'overdue' } as Record<string, string>)[s?.status ?? ''] }>{label[s?.status ?? 'pending']}</span>{s?.text && <small>{s.text}</small>}</td>
-          <td>{s?.file && s.status !== 'saved' ? <button type="button" className="photo-btn" onClick={() => download(r)}><Download size={14} /> PDF</button>
+          <td>{r.dueMonth ? monthLabel(r.dueMonth) : r.pendingPdf ? 'PDF saved — check readings' : r.lastMonth ? 'Not yet' : 'No bill PDF yet'}{r.missing > 1 && <small>{r.missing} bills behind</small>}</td>
+          <td><span className={'mg-due-tag ' + ({ saved: 'ok', same: 'due', review: 'overdue', error: 'overdue' } as Record<string, string>)[s?.status ?? ''] }>{!s&&r.pendingPdf?'PDF saved — pending':label[s?.status ?? 'pending']}</span>{s?.text && <small>{s.text}</small>}</td>
+          <td>{r.pendingPdf ? <button type="button" className="photo-btn" disabled={running||s?.status==='reading'} onClick={()=>void retrySaved(r)}>Retry verification</button> : s?.file && s.status !== 'saved' ? <button type="button" className="photo-btn" onClick={() => download(r)}><Download size={14} /> PDF</button>
             : <button type="button" className="photo-btn" disabled={!ext || running || !fetchable(r)} title={fetchable(r) ? '' : 'Enter the reference no. first'} onClick={() => open(r)}><Globe size={14} /> Fetch</button>}</td>
         </tr>;
       })}
