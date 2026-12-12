@@ -94,10 +94,14 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
     } catch (e) { setImp({ kind: 'err', text: 'Import failed: ' + (e instanceof Error ? e.message : String(e)) }); }
   }
 
+  const [rmsProgress,setRmsProgress]=useState(0);
   async function importRms(file: File) {
+    setRmsProgress(2);
     setImp({kind:'info',text:'Reading '+file.name+'…'});
     try {
+      await new Promise(resolve=>setTimeout(resolve,50));
       const raw=await readTable(file);
+      setRmsProgress(10);setImp({kind:'info',text:'Validating '+raw.length+' Excel rows and account permissions…'});
       const headers=new Set(Object.keys(raw[0]??{}).map(k=>k.trim().toLowerCase()));
       const missing=['site_id','sub-region','sharing status','kwh','per hour'].filter(k=>!headers.has(k));
       if(missing.length)throw Error('Missing final RMS format columns: '+missing.join(', '));
@@ -111,8 +115,9 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
       const canWrite=(id:string,sr:string)=>allAccess.data===true||assignedCodes.has(id)||regionKeys.has(sr.toLowerCase().replace(/[^a-z0-9]/g,''))||regionKeys.has(sr.toLowerCase().replace('central-','c'));
       const scope=new Map<string,string>();
       for(const sr of regions){
+        setImp({kind:'info',text:'Checking CMPAK site scope: '+sr});setRmsProgress(15+regions.indexOf(sr)*3);
         for(let offset=0;;offset+=1000){
-          const res=await client.from('mg_master_rms_evaluation').select('site_id,sub_region').eq('sub_region',sr).order('site_id').range(offset,offset+999);
+          const res=await client.from('mg_site_db').select('site_id,sub_region').eq('sub_region',sr).order('site_id').range(offset,offset+999);
           if(res.error)throw res.error;
           for(const row of res.data??[])scope.set(String(row.site_id),String(row.sub_region));
           if((res.data??[]).length<1000)break;
@@ -135,6 +140,7 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
       if(!confirm('Import RMS working — '+list.length+' sites\n'+summary+'\n'+skipped+' rows skipped. Existing values for missing or invalid sites will be retained.')){setImp(null);return;}
       let done=0;
       for(let i=0;i<list.length;i+=100){
+        setRmsProgress(35+Math.floor(64*done/list.length));setImp({kind:'info',text:'Saving RMS: '+done+' / '+list.length+' sites · '+skipped+' skipped'});
         const batch=list.slice(i,i+100), now=new Date().toISOString();
         const a=await client.from('meter_rms_criteria').upsert(batch.map(r=>({site_code:r.site_id,hourly_kwh:r.hourly,updated_at:now})),{onConflict:'site_code'});
         if(a.error)throw Error('Hourly import stopped after '+done+' complete sites: '+a.error.message);
@@ -142,7 +148,7 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
         if(b.error)throw Error('Monthly import stopped after '+done+' complete sites; latest hourly batch may already be saved: '+b.error.message);
         done+=batch.length;
       }
-      setImp({kind:'ok',text:done+' RMS sites updated; '+skipped+' rows skipped.'});setReload(x=>x+1);
+      setRmsProgress(100);setImp({kind:'ok',text:done+' RMS sites updated; '+skipped+' rows skipped.'});setReload(x=>x+1);
     }catch(e){setImp({kind:'err',text:'RMS import: '+(e instanceof Error?e.message:String(e))});setReload(x=>x+1);}
   }
 
@@ -205,7 +211,7 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
       </>}
       <button type="button" className="primary" disabled={!shown.length} onClick={() => void exportXlsx()}><Download size={16} /> Export Excel ({shown.length.toLocaleString()})</button>
     </div>
-    {imp && <div className={'mg-bill-note ' + imp.kind} onClick={() => setImp(null)}>{imp.text}</div>}
+    {imp && <div className={'mg-bill-note ' + imp.kind} onClick={() => {if(imp.kind!=='info')setImp(null)}}>{imp.text}{kind==='rms'&&imp.kind==='info'&&<div style={{marginTop:8,display:'flex',alignItems:'center',gap:10}}><progress max={100} value={rmsProgress} style={{flex:1,height:16}}/><strong>{rmsProgress}%</strong></div>}</div>}
     {err && <div className="mg-bill-note err">{err}</div>}
     <div className="table-wrap"><table className="mg-bill-table"><thead><tr>{m.cols.map(c => <th key={c.key}>{c.label}</th>)}</tr></thead>
       <tbody>{busy ? <tr><td colSpan={m.cols.length} className="mg-bill-empty-row">Loading…</td></tr>
