@@ -196,6 +196,16 @@ export default function Masters({ client, region, centralUpload = false }: { cli
   const options = useMemo(() => { const c = new Map<string, number>(); const seen = new Set<string>(); for (const r of rows) { const k = String(r[kind==='hq'?'hq_status':m.filter] ?? '—'); const id = JSON.stringify([k,String(r.site_id)]); if(kind==='high' && seen.has(id)) continue; seen.add(id); c.set(k, (c.get(k) ?? 0) + 1); } return [...c].sort((a, b) => kind === 'high' ? b[0].localeCompare(a[0]) : b[1] - a[1]); }, [rows, m, kind]);
   const shown = useMemo(() => { const filtered = rows.filter(r => (!pick || (pick==='RMS available'?Number(r.rms_monthly_kwh)>0:pick==='HQ Locked available'?Number(r.hq_locked_kwh)>0:String(r[kind==='hq'?'hq_status':m.filter] ?? '—') === pick)) && (!q || String(r.site_id).includes(q.trim()) || String(r.grid ?? '').toLowerCase().includes(q.trim().toLowerCase()))); return kind === 'high' ? uniqueHigh(filtered) : kind==='hq'?filtered.sort((a,b)=>Number(b.hq_excess??0)-Number(a.hq_excess??0)):filtered; }, [rows, pick, q, m, kind]);
 
+  const heat = (r: Row, key: string) => {
+    if(kind!=='hq'&&kind!=='rms')return undefined;
+    const keys=kind==='hq'?['latest_billed_kwh','hq_excess','hq_variance','hq_status']:['latest_billed_kwh','excess_vs_rms_kwh','billed_to_rms_ratio','rms_variance','rms_status'];
+    if(!keys.includes(key))return undefined;
+    const v=r[kind==='hq'?'hq_variance':'rms_variance'];
+    if(v==null||!Number.isFinite(Number(v)))return {backgroundColor:'#F1F5F9',color:'#475569',fontWeight:600};
+    const n=Number(v);
+    const [backgroundColor,color]=n<=0?['#DCFCE7','#166534']:n<=10?['#FEF9C3','#854D0E']:n<=25?['#FFEDD5','#9A3412']:n<=50?['#FECACA','#B91C1C']:['#991B1B','#FFFFFF'];
+    return {backgroundColor,color,fontWeight:700};
+  };
   async function exportXlsx() {
     const ExcelJS = (await import('exceljs')).default;
     const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet(m.title.slice(0, 31));
@@ -204,7 +214,7 @@ export default function Masters({ client, region, centralUpload = false }: { cli
     ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
     ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF164D43' } };
     ws.views = [{ state: 'frozen', ySplit: 1 }];
-    ws.eachRow((row, i) => { if (i > 1) row.alignment = { horizontal: 'center' }; });
+    ws.eachRow((row, i) => { if (i > 1) {row.alignment = { horizontal: 'center' };const r=shown[i-2];if(r)m.cols.forEach((c,j)=>{const h=heat(r,c.key);if(h){const cell=row.getCell(j+2);cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF'+h.backgroundColor.slice(1)}};cell.font={bold:true,color:{argb:'FF'+h.color.slice(1)}};}});} });
     ws.getColumn(2).font = { bold: true };
     const blob = new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${m.title.replace(/\s+/g, '_')}_${region.replace('Central-', 'C')}${pick ? '_' + pick.slice(0, 7) : ''}.xlsx`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
@@ -221,6 +231,7 @@ export default function Masters({ client, region, centralUpload = false }: { cli
       {kind==='hq'&&<button type="button" className={'mg-due-chip'+(pick==='HQ Locked available'?' on':'')} onClick={()=>setPick('HQ Locked available')}><b>{rows.filter(r=>Number(r.hq_locked_kwh)>0).length}</b>HQ Locked available</button>}
       {options.slice(0, kind === 'high' ? 13 : 8).map(([k, n]) => <button key={k} type="button" style={kind==='hq'||kind==='rms'?{color:['Above HQ Locked','Above RMS'].includes(k)?'#b42318':['Within HQ Locked','Within RMS'].includes(k)?'#087443':undefined}:undefined} className={'mg-due-chip' + (pick === k ? ' on' : '')} onClick={() => setPick(pick === k ? '' : k)}><b>{n.toLocaleString()}</b>{kind === 'high' ? fmt({ key: 'bill_month', label: '' }, k) : k}</button>)}
     </div>
+    {(kind==='hq'||kind==='rms')&&<div style={{display:'flex',flexWrap:'wrap',gap:6,margin:'8px 0 12px',alignItems:'center',fontSize:12}}><strong>Variance heatmap:</strong>{[['≤ 0%','#DCFCE7','#166534'],['>0–10%','#FEF9C3','#854D0E'],['>10–25%','#FFEDD5','#9A3412'],['>25–50%','#FECACA','#B91C1C'],['>50%','#991B1B','#FFFFFF'],['Missing','#F1F5F9','#475569']].map(([label,bg,fg])=><span key={label} style={{backgroundColor:bg,color:fg,padding:'4px 8px',borderRadius:4,fontWeight:700}}>{label}</span>)}</div>}
     <div className="mg-due-tools">
       <label className="mg-masters-search"><Search size={15} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Site ID or grid" /></label>
       
@@ -235,7 +246,7 @@ export default function Masters({ client, region, centralUpload = false }: { cli
     {err && <div className="mg-bill-note err">{err}</div>}
     <div className="table-wrap"><table className="mg-bill-table"><thead><tr>{m.cols.map(c => <th key={c.key}>{c.label}</th>)}</tr></thead>
       <tbody>{busy ? <tr><td colSpan={m.cols.length} className="mg-bill-empty-row">Loading…</td></tr>
-        : shown.slice(0, 500).map((r, i) => <tr key={String(r.site_id) + String(r.bill_month ?? '') + i}>{m.cols.map(c => <td key={c.key} className={((c.key==='hq_status'&&r[c.key]==='Above HQ Locked') || (c.key==='hq_excess'&&Number(r[c.key])>0) || c.key === 'excess_kwh' || (c.key === 'rms_status' && r[c.key] === 'Above RMS') || (c.key === 'excess_vs_rms_kwh' && Number(r[c.key]) > 0) || (c.key === 'visit_status' && /overdue/.test(String(r[c.key])))) ? 'bad' : (c.key === 'visit_status' && /done/.test(String(r[c.key]))) ? 'ok' : ''}>{c.key === 'site_id' ? <b>{fmt(c, r[c.key])}</b> : fmt(c, r[c.key])}</td>)}</tr>)}
+        : shown.slice(0, 500).map((r, i) => <tr key={String(r.site_id) + String(r.bill_month ?? '') + i}>{m.cols.map(c => <td key={c.key} style={heat(r,c.key)} className={((c.key==='hq_status'&&r[c.key]==='Above HQ Locked') || (c.key==='hq_excess'&&Number(r[c.key])>0) || c.key === 'excess_kwh' || (c.key === 'rms_status' && r[c.key] === 'Above RMS') || (c.key === 'excess_vs_rms_kwh' && Number(r[c.key]) > 0) || (c.key === 'visit_status' && /overdue/.test(String(r[c.key])))) ? 'bad' : (c.key === 'visit_status' && /done/.test(String(r[c.key]))) ? 'ok' : ''}>{c.key === 'site_id' ? <b>{fmt(c, r[c.key])}</b> : fmt(c, r[c.key])}</td>)}</tr>)}
         {!busy && !shown.length && <tr><td colSpan={m.cols.length} className="mg-bill-empty-row">No rows.</td></tr>}</tbody></table></div>
     {shown.length > 500 && <small>Showing 500 of {shown.length.toLocaleString()} — the Excel export has all rows.</small>}
   </section>;
