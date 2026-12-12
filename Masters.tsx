@@ -98,6 +98,9 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
     setImp({kind:'info',text:'Reading '+file.name+'…'});
     try {
       const raw=await readTable(file);
+      const headers=new Set(Object.keys(raw[0]??{}).map(k=>k.trim().toLowerCase()));
+      const missing=['site_id','sub-region','sharing status','kwh','per hour'].filter(k=>!headers.has(k));
+      if(missing.length)throw Error('Missing final RMS format columns: '+missing.join(', '));
       const allAccess=await client.rpc('meter_all_regions');
       if(allAccess.error)throw allAccess.error;
       const [keys,assigned]=await Promise.all([client.rpc('meter_my_region_keys'),client.rpc('meter_my_assigned_codes')]);
@@ -119,14 +122,15 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
       let skipped=0;
       for(const r of raw){
         const get=(name:string)=>{const k=Object.keys(r).find(k=>k.trim().toLowerCase()===name.toLowerCase());return k? r[k]:undefined;};
-        const id=String(get('Name')??'').trim(), sub=String(get('SubRegion')??'').trim();
-        const h=Number(get('Per Hour(RMS)')), m=Number(get('RMS Criteria'));
+        const id=String(get('SITE_ID')??'').trim(), sub=String(get('Sub-Region')??'').trim();
+        if(String(get('Sharing Status')??'').trim().toLowerCase()!=='self sites'){skipped++;continue;}
+        const h=Number(get('Per Hour')), m=Number(get('KWH'));
         if(scope.get(id)!==sub||!canWrite(id,sub)||!Number.isFinite(h)||!Number.isFinite(m)||h<=0||m<=0){skipped++;continue;}
         const old=map.get(id);if(old&&(old.hourly!==h||old.monthly!==m))throw Error('Conflicting duplicate Site ID '+id);
         map.set(id,{site_id:id,hourly:h,monthly:m});
       }
       const list=[...map.values()];
-      if(!list.length)throw Error('No valid sites within your RMS write permissions. Use an authorized RM or admin account; verify Excel headers Name, SubRegion, RMS Criteria, Per Hour(RMS).');
+      if(!list.length)throw Error('No valid sites within your RMS write permissions. Use an authorized RM or admin account; verify Excel headers SITE_ID, Sub-Region, Sharing Status, KWH, Per Hour.');
       const summary=regions.map(sr=>sr+': '+list.filter(r=>scope.get(r.site_id)===sr).length).join('\n');
       if(!confirm('Import RMS working — '+list.length+' sites\n'+summary+'\n'+skipped+' rows skipped. Existing values for missing or invalid sites will be retained.')){setImp(null);return;}
       let done=0;
