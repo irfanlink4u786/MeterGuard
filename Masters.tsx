@@ -16,7 +16,7 @@ const MASTERS: Record<Kind, { title: string; view: string; note: string; cols: C
   },
   high: {
     title: 'High Bills master', view: 'mg_master_high_bills', filter: 'bill_month', order: 'excess_kwh',
-    note: 'Every bill of the last 13 months above its criteria + 10%, with its criteria basis, HQ category and RCA. Updates by itself when bills or criteria change.',
+    note: 'Unique high-billing sites over the last 13 months (criteria + 10%). All shows the latest high-billing occurrence per site; monthly filters show unique sites in that month.',
     cols: [{ key: 'site_id', label: 'Site' }, { key: 'grid', label: 'Grid' }, { key: 'team_leader', label: 'Team Lead' }, { key: 'bill_month', label: 'Bill month' },
       { key: 'billed_kwh', label: 'Billed kWh', num: true }, { key: 'last_month_kwh', label: 'Last month kWh', num: true }, { key: 'criteria_kwh', label: 'Criteria kWh', num: true },
       { key: 'criteria_basis', label: 'Criteria basis' }, { key: 'excess_kwh', label: 'Excess kWh', num: true }, { key: 'times_criteria', label: '× criteria', num: true, d: 2 },
@@ -108,8 +108,18 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
     return () => { live = false; };
   }, [client, region, kind, m, reload]);
 
-  const options = useMemo(() => { const c = new Map<string, number>(); for (const r of rows) { const k = String(r[m.filter] ?? '—'); c.set(k, (c.get(k) ?? 0) + 1); } return [...c].sort((a, b) => kind === 'high' ? b[0].localeCompare(a[0]) : b[1] - a[1]); }, [rows, m, kind]);
-  const shown = useMemo(() => rows.filter(r => (!pick || String(r[m.filter] ?? '—') === pick) && (!q || String(r.site_id).includes(q.trim()) || String(r.grid ?? '').toLowerCase().includes(q.trim().toLowerCase()))), [rows, pick, q, m]);
+  const uniqueHigh = (list: Row[]) => {
+    const bySite = new Map<string, Row>();
+    for (const r of list) {
+      const id = String(r.site_id);
+      const old = bySite.get(id);
+      if (!old || String(r.bill_month) > String(old.bill_month) || (String(r.bill_month) === String(old.bill_month) && Number(r.excess_kwh) > Number(old.excess_kwh))) bySite.set(id,r);
+    }
+    return [...bySite.values()].sort((a,b)=>Number(b.excess_kwh)-Number(a.excess_kwh));
+  };
+  const allCount = kind === 'high' ? new Set(rows.map(r=>String(r.site_id))).size : rows.length;
+  const options = useMemo(() => { const c = new Map<string, number>(); const seen = new Set<string>(); for (const r of rows) { const k = String(r[m.filter] ?? '—'); const id = JSON.stringify([k,String(r.site_id)]); if(kind==='high' && seen.has(id)) continue; seen.add(id); c.set(k, (c.get(k) ?? 0) + 1); } return [...c].sort((a, b) => kind === 'high' ? b[0].localeCompare(a[0]) : b[1] - a[1]); }, [rows, m, kind]);
+  const shown = useMemo(() => { const filtered = rows.filter(r => (!pick || String(r[m.filter] ?? '—') === pick) && (!q || String(r.site_id).includes(q.trim()) || String(r.grid ?? '').toLowerCase().includes(q.trim().toLowerCase()))); return kind === 'high' ? uniqueHigh(filtered) : filtered; }, [rows, pick, q, m, kind]);
 
   async function exportXlsx() {
     const ExcelJS = (await import('exceljs')).default;
@@ -130,8 +140,8 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
     <div className="hb-subtabs">{(Object.keys(MASTERS) as Kind[]).map(k => <button key={k} type="button" className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>{MASTERS[k].title}</button>)}</div>
     <p className="hb-note">{m.note}</p>
     <div className="mg-due-chips">
-      <button type="button" className={'mg-due-chip all' + (!pick ? ' on' : '')} onClick={() => setPick('')}><b>{rows.length.toLocaleString()}</b>All</button>
-      {options.slice(0, kind === 'high' ? 6 : 8).map(([k, n]) => <button key={k} type="button" className={'mg-due-chip' + (pick === k ? ' on' : '')} onClick={() => setPick(pick === k ? '' : k)}><b>{n.toLocaleString()}</b>{kind === 'high' ? fmt({ key: 'bill_month', label: '' }, k) : k}</button>)}
+      <button type="button" className={'mg-due-chip all' + (!pick ? ' on' : '')} onClick={() => setPick('')}><b>{allCount.toLocaleString()}</b>{kind === 'high' ? 'All unique sites' : 'All'}</button>
+      {options.slice(0, kind === 'high' ? 13 : 8).map(([k, n]) => <button key={k} type="button" className={'mg-due-chip' + (pick === k ? ' on' : '')} onClick={() => setPick(pick === k ? '' : k)}><b>{n.toLocaleString()}</b>{kind === 'high' ? fmt({ key: 'bill_month', label: '' }, k) : k}</button>)}
     </div>
     <div className="mg-due-tools">
       <label className="mg-masters-search"><Search size={15} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Site ID or grid" /></label>
