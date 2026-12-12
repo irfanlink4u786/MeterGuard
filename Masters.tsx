@@ -51,7 +51,7 @@ const fmt = (c: Col, v: unknown) => v == null || v === '' ? '—' : c.num ? Numb
   : /month$/.test(c.key) && typeof v === 'string' ? new Date(v.slice(0, 7) + '-01T00:00:00Z').toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' })
   : /(_at|_by|_date)$/.test(c.key) && typeof v === 'string' ? new Date(v.length <= 10 ? v + 'T12:00:00+05:00' : v).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit', timeZone: 'Asia/Karachi' }) : String(v);
 
-export default function Masters({ client, region }: { client: SupabaseClient; region: string }) {
+export default function Masters({ client, region, centralUpload = false }: { client: SupabaseClient; region: string; centralUpload?: boolean }) {
   const [kind, setKind] = useState<Kind>('latest');
   const [rows, setRows] = useState<Row[]>([]);
   const [busy, setBusy] = useState(false);
@@ -193,6 +193,7 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${m.title.replace(/\s+/g, '_')}_${region.replace('Central-', 'C')}${pick ? '_' + pick.slice(0, 7) : ''}.xlsx`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
 
+  if(centralUpload)return <section style={{padding:16,margin:'12px 0',background:'#fff',borderRadius:12}}><label className="photo-btn" style={{display:'inline-flex',alignItems:'center',gap:8,cursor:'pointer'}}><Upload size={16}/> Upload RMS Working — All Central<input type="file" accept=".xlsx,.csv" hidden disabled={imp?.kind==='info'} onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void importRms(f);}}/></label>{imp&&<div className={'mg-bill-note '+imp.kind}>{imp.text}{imp.kind==='info'&&<div><progress max={100} value={rmsProgress} style={{width:'90%'}}/> {rmsProgress}%</div>}</div>}</section>;
   return <section className="mg-reading-panel mg-masters">
     <div className="mg-section-title"><Database size={20} /> Masters — {region}</div>
     <div className="hb-subtabs">{(Object.keys(MASTERS) as Kind[]).map(k => <button key={k} type="button" className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>{MASTERS[k].title}</button>)}</div>
@@ -203,7 +204,7 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
     </div>
     <div className="mg-due-tools">
       <label className="mg-masters-search"><Search size={15} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Site ID or grid" /></label>
-      {kind === 'rms' && <label className="photo-btn" style={{cursor:'pointer',display:'inline-flex',alignItems:'center',gap:6}}><Upload size={16}/> Upload RMS Working (All authorized regions) <input type="file" accept=".xlsx,.csv" hidden disabled={busy||imp?.kind==='info'||!!err} onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void importRms(f);}}/></label>}
+      
       {kind === 'hq' && <>
         <button type="button" className="photo-btn" disabled={!rows.length} onClick={() => void criteriaTemplate()}><FileSpreadsheet size={16} /> Criteria template</button>
         <label className="photo-btn" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}><Upload size={16} /> Import criteria
