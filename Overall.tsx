@@ -1,3 +1,4 @@
+import Masters from './Masters';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { AlertTriangle, ArrowLeft, ArrowRight, Repeat, ShieldCheck, TrendingUp, Trophy } from 'lucide-react';
@@ -65,6 +66,7 @@ export default function Overall({ client, regions, onBack, onOpen }: { client: S
       <button type="button" onClick={onBack}><ArrowLeft size={16} /> Sub-regions</button>
       <div><small>ZONG 5G · METER GUARD</small><h1>Central Overview</h1><p>Latest bills of every sub-region{months.length ? ` (${months.map(monthLabel).join(' / ')})` : ''} against criteria +10%.{loading > 0 ? ` Loading ${loading} sub-region${loading > 1 ? 's' : ''}…` : ''}</p></div>
     </header>
+    <Masters client={client} region="Central-1" centralUpload />
     <div className="hb">
       <div className="hb-kpis">
         {card('Billed consumption', nf(tot.billed) + ' kWh', `${nf(tot.sites)} sites billed`, 'info')}
