@@ -196,7 +196,17 @@ export default function Masters({ client, region, centralUpload = false }: { cli
   const options = useMemo(() => { const c = new Map<string, number>(); const seen = new Set<string>(); for (const r of rows) { const k = String(r[kind==='hq'?'hq_status':m.filter] ?? '—'); const id = JSON.stringify([k,String(r.site_id)]); if(kind==='high' && seen.has(id)) continue; seen.add(id); c.set(k, (c.get(k) ?? 0) + 1); } return [...c].sort((a, b) => kind === 'high' ? b[0].localeCompare(a[0]) : b[1] - a[1]); }, [rows, m, kind]);
   const shown = useMemo(() => { const filtered = rows.filter(r => (!pick || (pick==='RMS available'?Number(r.rms_monthly_kwh)>0:pick==='HQ Locked available'?Number(r.hq_locked_kwh)>0:String(r[kind==='hq'?'hq_status':m.filter] ?? '—') === pick)) && (!q || String(r.site_id).includes(q.trim()) || String(r.grid ?? '').toLowerCase().includes(q.trim().toLowerCase()))); return kind === 'high' ? uniqueHigh(filtered) : kind==='hq'?filtered.sort((a,b)=>Number(b.hq_excess??0)-Number(a.hq_excess??0)):filtered; }, [rows, pick, q, m, kind]);
 
+  const visitValue = (r: Row,key: string) => {
+    const v=r[key];
+    if(kind!=='latest'||!['visit1_at','visit2_at'].includes(key)||v)return v;
+    const due=r[key==='visit1_at'?'visit1_required_by':'visit2_required_by'];
+    if(!due)return null;
+    const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Karachi',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+    const part=(k:string)=>today.find(p=>p.type===k)?.value;
+    return String(due).slice(0,10)<[part('year'),part('month'),part('day')].join('-')?'Not Done':'Pending';
+  };
   const heat = (r: Row, key: string) => {
+    if(kind==='latest'&&['visit1_at','visit2_at'].includes(key)){const v=visitValue(r,key);return v==='Not Done'?{backgroundColor:'#FECACA',color:'#991B1B',fontWeight:700}:v==='Pending'?{backgroundColor:'#FEF9C3',color:'#854D0E',fontWeight:700}:v?{backgroundColor:'#DCFCE7',color:'#166534',fontWeight:700}:undefined;}
     if(kind!=='hq'&&kind!=='rms')return undefined;
     const keys=kind==='hq'?['latest_billed_kwh','hq_excess','hq_variance','hq_status']:['latest_billed_kwh','excess_vs_rms_kwh','billed_to_rms_ratio','rms_variance','rms_status'];
     if(!keys.includes(key))return undefined;
@@ -210,7 +220,7 @@ export default function Masters({ client, region, centralUpload = false }: { cli
     const ExcelJS = (await import('exceljs')).default;
     const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet(m.title.slice(0, 31));
     ws.columns = [{ header: 'Sub-Region', key: '_sr', width: 12 }, ...m.cols.map(c => ({ header: c.label, key: c.key, width: Math.max(12, c.label.length + 3) }))];
-    for (const r of shown) ws.addRow({ _sr: region, ...Object.fromEntries(m.cols.map(c => [c.key, r[c.key] == null ? null : c.num ? Number(r[c.key]) : /month$/.test(c.key) ? String(r[c.key]).slice(0, 7) : r[c.key]])) });
+    for (const r of shown) ws.addRow({ _sr: region, ...Object.fromEntries(m.cols.map(c => [c.key, visitValue(r,c.key) == null ? null : c.num ? Number(r[c.key]) : /month$/.test(c.key) ? String(r[c.key]).slice(0, 7) : visitValue(r,c.key)])) });
     ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
     ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF164D43' } };
     ws.views = [{ state: 'frozen', ySplit: 1 }];
@@ -246,7 +256,7 @@ export default function Masters({ client, region, centralUpload = false }: { cli
     {err && <div className="mg-bill-note err">{err}</div>}
     <div className="table-wrap"><table className="mg-bill-table"><thead><tr>{m.cols.map(c => <th key={c.key}>{c.label}</th>)}</tr></thead>
       <tbody>{busy ? <tr><td colSpan={m.cols.length} className="mg-bill-empty-row">Loading…</td></tr>
-        : shown.slice(0, 500).map((r, i) => <tr key={String(r.site_id) + String(r.bill_month ?? '') + i}>{m.cols.map(c => <td key={c.key} style={heat(r,c.key)} className={((c.key==='hq_status'&&r[c.key]==='Above HQ Locked') || (c.key==='hq_excess'&&Number(r[c.key])>0) || c.key === 'excess_kwh' || (c.key === 'rms_status' && r[c.key] === 'Above RMS') || (c.key === 'excess_vs_rms_kwh' && Number(r[c.key]) > 0) || (c.key === 'visit_status' && /overdue/.test(String(r[c.key])))) ? 'bad' : (c.key === 'visit_status' && /done/.test(String(r[c.key]))) ? 'ok' : ''}>{c.key === 'site_id' ? <b>{fmt(c, r[c.key])}</b> : fmt(c, r[c.key])}</td>)}</tr>)}
+        : shown.slice(0, 500).map((r, i) => <tr key={String(r.site_id) + String(r.bill_month ?? '') + i}>{m.cols.map(c => <td key={c.key} style={heat(r,c.key)} className={((c.key==='hq_status'&&r[c.key]==='Above HQ Locked') || (c.key==='hq_excess'&&Number(r[c.key])>0) || c.key === 'excess_kwh' || (c.key === 'rms_status' && r[c.key] === 'Above RMS') || (c.key === 'excess_vs_rms_kwh' && Number(r[c.key]) > 0) || (c.key === 'visit_status' && /overdue/.test(String(r[c.key])))) ? 'bad' : (c.key === 'visit_status' && /done/.test(String(r[c.key]))) ? 'ok' : ''}>{c.key === 'site_id' ? <b>{fmt(c, r[c.key])}</b> : ['visit1_at','visit2_at'].includes(c.key)&&!r[c.key]?String(visitValue(r,c.key)??'—'):fmt(c, r[c.key])}</td>)}</tr>)}
         {!busy && !shown.length && <tr><td colSpan={m.cols.length} className="mg-bill-empty-row">No rows.</td></tr>}</tbody></table></div>
     {shown.length > 500 && <small>Showing 500 of {shown.length.toLocaleString()} — the Excel export has all rows.</small>}
   </section>;
