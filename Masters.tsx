@@ -24,7 +24,7 @@ const MASTERS: Record<Kind, { title: string; view: string; note: string; cols: C
   },
   reasons: {
     title: 'Previous Reasons master', view: 'mg_master_high_bill_reasons', filter: 'standard_reason', order: 'reason_month',
-    note: 'Every high-billing reason recorded for a site — MeterGuard RCA, HQ billing history (Sep-25 onward), the C6 investigation and site investigations — mapped to the standard reasons.',
+    note: 'Unique sites with historical RCA. All shows the latest reason per site; reason filters show the latest matching record per site. Historical records remain preserved.',
     cols: [{ key: 'site_id', label: 'Site' }, { key: 'grid', label: 'Grid' }, { key: 'team_leader', label: 'Team Lead' }, { key: 'reason_month', label: 'Month' }, { key: 'source', label: 'Source' },
       { key: 'original_reason', label: 'Reason as recorded' }, { key: 'standard_reason', label: 'Standard reason' }, { key: 'category', label: 'Category' },
       { key: 'reasons_on_record', label: 'Reasons on record', num: true }, { key: 'latest_reason', label: 'Latest reason' }, { key: 'remarks', label: 'Remarks' }],
@@ -192,9 +192,14 @@ export default function Masters({ client, region, centralUpload = false }: { cli
     }
     return [...bySite.values()].sort((a,b)=>Number(b.excess_kwh)-Number(a.excess_kwh));
   };
-  const allCount = kind === 'high' ? new Set(rows.map(r=>String(r.site_id))).size : rows.length;
-  const options = useMemo(() => { const c = new Map<string, number>(); const seen = new Set<string>(); for (const r of rows) { const k = String(r[kind==='hq'?'hq_status':m.filter] ?? '—'); const id = JSON.stringify([k,String(r.site_id)]); if(kind==='high' && seen.has(id)) continue; seen.add(id); c.set(k, (c.get(k) ?? 0) + 1); } return [...c].sort((a, b) => kind === 'high' ? b[0].localeCompare(a[0]) : b[1] - a[1]); }, [rows, m, kind]);
-  const shown = useMemo(() => { const filtered = rows.filter(r => (!pick || (pick==='RMS available'?Number(r.rms_monthly_kwh)>0:pick==='HQ Locked available'?Number(r.hq_locked_kwh)>0:String(r[kind==='hq'?'hq_status':m.filter] ?? '—') === pick)) && (!q || String(r.site_id).includes(q.trim()) || String(r.grid ?? '').toLowerCase().includes(q.trim().toLowerCase()))); return kind === 'high' ? uniqueHigh(filtered) : kind==='hq'?filtered.sort((a,b)=>Number(b.hq_excess??0)-Number(a.hq_excess??0)):filtered; }, [rows, pick, q, m, kind]);
+  const uniqueReasons = (list: Row[]) => {
+    const bySite=new Map<string,Row>();
+    for(const r of list){const id=String(r.site_id);const old=bySite.get(id);if(!old||String(r.reason_month??'')>String(old.reason_month??''))bySite.set(id,r);}
+    return [...bySite.values()].sort((a,b)=>String(b.reason_month??'').localeCompare(String(a.reason_month??''))||String(a.site_id).localeCompare(String(b.site_id)));
+  };
+  const allCount = (kind === 'high'||kind==='reasons') ? new Set(rows.map(r=>String(r.site_id))).size : rows.length;
+  const options = useMemo(() => { const c = new Map<string, number>(); const seen = new Set<string>(); for (const r of rows) { const k = String(r[kind==='hq'?'hq_status':m.filter] ?? '—'); const id = JSON.stringify([k,String(r.site_id)]); if((kind==='high'||kind==='reasons') && seen.has(id)) continue; seen.add(id); c.set(k, (c.get(k) ?? 0) + 1); } return [...c].sort((a, b) => kind === 'high' ? b[0].localeCompare(a[0]) : b[1] - a[1]); }, [rows, m, kind]);
+  const shown = useMemo(() => { const filtered = rows.filter(r => (!pick || (pick==='RMS available'?Number(r.rms_monthly_kwh)>0:pick==='HQ Locked available'?Number(r.hq_locked_kwh)>0:String(r[kind==='hq'?'hq_status':m.filter] ?? '—') === pick)) && (!q || String(r.site_id).includes(q.trim()) || String(r.grid ?? '').toLowerCase().includes(q.trim().toLowerCase()))); return kind === 'high' ? uniqueHigh(filtered) : kind==='reasons'?uniqueReasons(filtered): kind==='hq'?filtered.sort((a,b)=>Number(b.hq_excess??0)-Number(a.hq_excess??0)):filtered; }, [rows, pick, q, m, kind]);
 
   const visitValue = (r: Row,key: string) => {
     const v=r[key];
