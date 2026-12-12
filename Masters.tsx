@@ -98,20 +98,32 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
     setImp({kind:'info',text:'Reading '+file.name+'…'});
     try {
       const raw=await readTable(file);
-      const scope=new Set(rows.map(r=>String(r.site_id)));
+      const allAccess=await client.rpc('meter_all_regions');
+      if(allAccess.error)throw allAccess.error;
+      const regions=allAccess.data===true?['Central-1','Central-2','Central-3','Central-4','Central-5','Central-6']:[region];
+      const scope=new Map<string,string>();
+      for(const sr of regions){
+        for(let offset=0;;offset+=1000){
+          const res=await client.from('mg_master_rms_evaluation').select('site_id,sub_region').eq('sub_region',sr).order('site_id').range(offset,offset+999);
+          if(res.error)throw res.error;
+          for(const row of res.data??[])scope.set(String(row.site_id),String(row.sub_region));
+          if((res.data??[]).length<1000)break;
+        }
+      }
       const map=new Map<string,{site_id:string,hourly:number,monthly:number}>();
       let skipped=0;
       for(const r of raw){
         const get=(name:string)=>{const k=Object.keys(r).find(k=>k.trim().toLowerCase()===name.toLowerCase());return k? r[k]:undefined;};
         const id=String(get('Name')??'').trim(), sub=String(get('SubRegion')??'').trim();
         const h=Number(get('Per Hour(RMS)')), m=Number(get('RMS Criteria'));
-        if(!scope.has(id)||sub!==region||!Number.isFinite(h)||!Number.isFinite(m)||h<=0||m<=0){skipped++;continue;}
+        if(scope.get(id)!==sub||!Number.isFinite(h)||!Number.isFinite(m)||h<=0||m<=0){skipped++;continue;}
         const old=map.get(id);if(old&&(old.hourly!==h||old.monthly!==m))throw Error('Conflicting duplicate Site ID '+id);
         map.set(id,{site_id:id,hourly:h,monthly:m});
       }
       const list=[...map.values()];
       if(!list.length)throw Error('No valid matching rows. Required headers: Name, SubRegion, RMS Criteria, Per Hour(RMS).');
-      if(!confirm('Import RMS working for '+list.length+' sites in '+region+'? '+skipped+' rows skipped. Existing values for matched sites will be updated.')){setImp(null);return;}
+      const summary=regions.map(sr=>sr+': '+list.filter(r=>scope.get(r.site_id)===sr).length).join('\n');
+      if(!confirm('Import RMS working — '+list.length+' sites\n'+summary+'\n'+skipped+' rows skipped. Existing values for missing or invalid sites will be retained.')){setImp(null);return;}
       let done=0;
       for(let i=0;i<list.length;i+=100){
         const batch=list.slice(i,i+100), now=new Date().toISOString();
@@ -176,7 +188,7 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
     </div>
     <div className="mg-due-tools">
       <label className="mg-masters-search"><Search size={15} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Site ID or grid" /></label>
-      {kind === 'rms' && <label className="photo-btn" style={{cursor:'pointer',display:'inline-flex',alignItems:'center',gap:6}}><Upload size={16}/> Upload RMS Working <input type="file" accept=".xlsx,.csv" hidden disabled={busy||imp?.kind==='info'||!!err} onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void importRms(f);}}/></label>}
+      {kind === 'rms' && <label className="photo-btn" style={{cursor:'pointer',display:'inline-flex',alignItems:'center',gap:6}}><Upload size={16}/> Upload RMS Working (All authorized regions) <input type="file" accept=".xlsx,.csv" hidden disabled={busy||imp?.kind==='info'||!!err} onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void importRms(f);}}/></label>}
       {kind === 'hq' && <>
         <button type="button" className="photo-btn" disabled={!rows.length} onClick={() => void criteriaTemplate()}><FileSpreadsheet size={16} /> Criteria template</button>
         <label className="photo-btn" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}><Upload size={16} /> Import criteria
