@@ -233,6 +233,15 @@ function parseLescoMdi(items: Item[]): Table | null {
   const digits = (s: string) => num(s.replace(/[OoQD]/g, '0').replace(/[Il|]/g, '1').replace(/S/g, '5').replace(/B/g, '8'));
   const um = uLine.match(/\(\s*[O0Q]\s*\)\s*([\dOoQDBSIl|,.]+)\s*\(?\s*P\s*\)?\s*([\dOoQDBSIl|,.]+)/);
   const uO = um ? digits(um[1]) : null, uP = um ? digits(um[2]) : null;
+  if (presVals.length === 1 && prevVals.length === 1 && mfVals.length === 1) {
+    // Single-register LESCO MDI: kWh units are printed as a plain number, not O/P.
+    const candidates = items.filter(i => i.page === unitsH.page && Math.abs(i.y - unitsH.y) <= 16 && center(i) > unitsH.x1 && center(i) < prevs[1].x0 && NUM.test(i.str.trim())).map(i => num(i.str.trim()));
+    const mf = mfVals[0], total = presVals[0].v, previous = prevVals[0].v;
+    const expected = (total - previous) * mf;
+    const units = candidates.length === 1 ? candidates[0] : null;
+    const verified = units != null && expected >= 0 && Math.abs(expected - units) <= Math.max(2, units * 0.002);
+    return {offPeak:null,peak:null,total,mf,units,verified,estimated:total===previous && (units??0)>0,note:verified?null:'Single-register bill: check printed units and multiplication factor.'};
+  }
   if (presVals.length < 2) return null;
   const mf = mfVals[0] ?? 1;
   const close = (a: number, b: number) => Math.abs(a - b) <= Math.max(2, b * 0.002);
@@ -433,7 +442,8 @@ export function parseBillItems(items: Item[]): BillFields {
     out.issueDate ??= web.issueDate;
     if (!out.history.length && web.history.length) { out.history = web.history; out.found.push(`bill history (${web.history.length} months)`); }
   }
-  const table = web?.table ?? parseLescoMdi(clean) ?? parseMeterTable(clean);
+  const mdi = parseLescoMdi(clean);
+  const table = mdi?.verified ? mdi : web?.table?.verified ? web.table : mdi ?? web?.table ?? parseMeterTable(clean);
   if (table) {
     out.offPeak = table.offPeak; out.peak = table.peak; out.total = table.total; out.verified = table.verified; out.note = table.note; out.estimated = table.estimated;
     if (table.mf != null) out.mf = table.mf;
