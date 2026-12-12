@@ -39,10 +39,10 @@ const MASTERS: Record<Kind, { title: string; view: string; note: string; cols: C
   },
   rms: {
     title: 'RMS Evaluation master', view: 'mg_master_rms_evaluation', filter: 'rms_status', order: 'excess_vs_rms_kwh',
-    note: "Each site's RMS consumption (monthly RMS, or RMS hourly load × 720 h) against its latest DISCO bill. Above RMS +10% means the bill is well over what the equipment drew.",
+    note: "Each site's RMS consumption (monthly RMS, or RMS hourly load × 720 h) against its latest DISCO bill. Comparison uses actual monthly RMS without +10% tolerance. Missing RMS or bills are shown separately.",
     cols: [{ key: 'site_id', label: 'Site' }, { key: 'grid', label: 'Grid' }, { key: 'team_leader', label: 'Team Lead' }, { key: 'rms_hourly_kwh', label: 'RMS kWh/h', num: true, d: 2 },
       { key: 'rms_monthly_kwh', label: 'RMS kWh/month', num: true }, { key: 'rms_source', label: 'RMS source' }, { key: 'latest_bill_month', label: 'Latest bill' },
-      { key: 'latest_billed_kwh', label: 'Billed kWh', num: true }, { key: 'excess_vs_rms_kwh', label: 'Billed − RMS', num: true }, { key: 'billed_to_rms_ratio', label: '× RMS', num: true, d: 2 },
+      { key: 'latest_billed_kwh', label: 'Billed kWh', num: true }, { key: 'excess_vs_rms_kwh', label: 'Billed − RMS', num: true }, { key: 'billed_to_rms_ratio', label: '× RMS', num: true, d: 2 }, { key: 'rms_variance', label: 'Variance %', num: true, d: 2 },
       { key: 'rms_status', label: 'Status' }],
   },
 };
@@ -158,10 +158,11 @@ export default function Masters({ client, region, centralUpload = false }: { cli
     (async () => {
       const all: Row[] = [];
       for (let from = 0; ; from += 1000) {
-        const { data, error } = await client.from(m.view).select(m.cols.map(c => c.key).filter(k=>kind!=='hq'||!['latest_bill_month','latest_billed_kwh','hq_excess','hq_variance','hq_status'].includes(k)).concat(m.filter).filter((v, i, a) => a.indexOf(v) === i).join(',')).eq('sub_region', region).order(m.order, { ascending: ['site_id', 'visit1_required_by'].includes(m.order), nullsFirst: false }).range(from, from + 999);
+        const { data, error } = await client.from(m.view).select(m.cols.map(c => c.key).filter(k=>(kind!=='rms'||k!=='rms_variance')&&(kind!=='hq'||!['latest_bill_month','latest_billed_kwh','hq_excess','hq_variance','hq_status'].includes(k))).concat(m.filter).filter((v, i, a) => a.indexOf(v) === i).join(',')).eq('sub_region', region).order(m.order, { ascending: ['site_id', 'visit1_required_by'].includes(m.order), nullsFirst: false }).range(from, from + 999);
         if (error) { if (live) setErr(error.message); break; }
         all.push(...((data ?? []) as unknown as Row[])); if (!data || data.length < 1000) break;
       }
+      if(kind==='rms'){for(const r of all){const rms=Number(r.rms_monthly_kwh), bill=r.latest_billed_kwh; r.rms_status=!(rms>0)?'No RMS data':bill==null?'No bill':Number(bill)>rms?'Above RMS':'Within RMS';r.rms_variance=rms>0&&bill!=null?(Number(bill)-rms)/rms*100:null;}}
       if(kind==='hq'){
         const bills=new Map<string,Row>();
         for(let offset=0;;offset+=1000){
@@ -193,7 +194,7 @@ export default function Masters({ client, region, centralUpload = false }: { cli
   };
   const allCount = kind === 'high' ? new Set(rows.map(r=>String(r.site_id))).size : rows.length;
   const options = useMemo(() => { const c = new Map<string, number>(); const seen = new Set<string>(); for (const r of rows) { const k = String(r[kind==='hq'?'hq_status':m.filter] ?? '—'); const id = JSON.stringify([k,String(r.site_id)]); if(kind==='high' && seen.has(id)) continue; seen.add(id); c.set(k, (c.get(k) ?? 0) + 1); } return [...c].sort((a, b) => kind === 'high' ? b[0].localeCompare(a[0]) : b[1] - a[1]); }, [rows, m, kind]);
-  const shown = useMemo(() => { const filtered = rows.filter(r => (!pick || (pick==='HQ Locked available'?Number(r.hq_locked_kwh)>0:String(r[kind==='hq'?'hq_status':m.filter] ?? '—') === pick)) && (!q || String(r.site_id).includes(q.trim()) || String(r.grid ?? '').toLowerCase().includes(q.trim().toLowerCase()))); return kind === 'high' ? uniqueHigh(filtered) : kind==='hq'?filtered.sort((a,b)=>Number(b.hq_excess??0)-Number(a.hq_excess??0)):filtered; }, [rows, pick, q, m, kind]);
+  const shown = useMemo(() => { const filtered = rows.filter(r => (!pick || (pick==='RMS available'?Number(r.rms_monthly_kwh)>0:pick==='HQ Locked available'?Number(r.hq_locked_kwh)>0:String(r[kind==='hq'?'hq_status':m.filter] ?? '—') === pick)) && (!q || String(r.site_id).includes(q.trim()) || String(r.grid ?? '').toLowerCase().includes(q.trim().toLowerCase()))); return kind === 'high' ? uniqueHigh(filtered) : kind==='hq'?filtered.sort((a,b)=>Number(b.hq_excess??0)-Number(a.hq_excess??0)):filtered; }, [rows, pick, q, m, kind]);
 
   async function exportXlsx() {
     const ExcelJS = (await import('exceljs')).default;
@@ -216,8 +217,9 @@ export default function Masters({ client, region, centralUpload = false }: { cli
     <p className="hb-note">{m.note}</p>
     <div className="mg-due-chips">
       <button type="button" className={'mg-due-chip all' + (!pick ? ' on' : '')} onClick={() => setPick('')}><b>{allCount.toLocaleString()}</b>{kind === 'high' ? 'All unique sites' : 'All'}</button>
+      {kind==='rms'&&<button type="button" className={'mg-due-chip'+(pick==='RMS available'?' on':'')} onClick={()=>setPick('RMS available')}><b>{rows.filter(r=>Number(r.rms_monthly_kwh)>0).length}</b>RMS available</button>}
       {kind==='hq'&&<button type="button" className={'mg-due-chip'+(pick==='HQ Locked available'?' on':'')} onClick={()=>setPick('HQ Locked available')}><b>{rows.filter(r=>Number(r.hq_locked_kwh)>0).length}</b>HQ Locked available</button>}
-      {options.slice(0, kind === 'high' ? 13 : 8).map(([k, n]) => <button key={k} type="button" style={kind==='hq'?{color:k==='Above HQ Locked'?'#b42318':k==='Within HQ Locked'?'#087443':undefined}:undefined} className={'mg-due-chip' + (pick === k ? ' on' : '')} onClick={() => setPick(pick === k ? '' : k)}><b>{n.toLocaleString()}</b>{kind === 'high' ? fmt({ key: 'bill_month', label: '' }, k) : k}</button>)}
+      {options.slice(0, kind === 'high' ? 13 : 8).map(([k, n]) => <button key={k} type="button" style={kind==='hq'||kind==='rms'?{color:['Above HQ Locked','Above RMS'].includes(k)?'#b42318':['Within HQ Locked','Within RMS'].includes(k)?'#087443':undefined}:undefined} className={'mg-due-chip' + (pick === k ? ' on' : '')} onClick={() => setPick(pick === k ? '' : k)}><b>{n.toLocaleString()}</b>{kind === 'high' ? fmt({ key: 'bill_month', label: '' }, k) : k}</button>)}
     </div>
     <div className="mg-due-tools">
       <label className="mg-masters-search"><Search size={15} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Site ID or grid" /></label>
@@ -233,7 +235,7 @@ export default function Masters({ client, region, centralUpload = false }: { cli
     {err && <div className="mg-bill-note err">{err}</div>}
     <div className="table-wrap"><table className="mg-bill-table"><thead><tr>{m.cols.map(c => <th key={c.key}>{c.label}</th>)}</tr></thead>
       <tbody>{busy ? <tr><td colSpan={m.cols.length} className="mg-bill-empty-row">Loading…</td></tr>
-        : shown.slice(0, 500).map((r, i) => <tr key={String(r.site_id) + String(r.bill_month ?? '') + i}>{m.cols.map(c => <td key={c.key} className={((c.key==='hq_status'&&r[c.key]==='Above HQ Locked') || (c.key==='hq_excess'&&Number(r[c.key])>0) || c.key === 'excess_kwh' || (c.key === 'rms_status' && r[c.key] === 'Above RMS +10%') || (c.key === 'excess_vs_rms_kwh' && Number(r[c.key]) > 0) || (c.key === 'visit_status' && /overdue/.test(String(r[c.key])))) ? 'bad' : (c.key === 'visit_status' && /done/.test(String(r[c.key]))) ? 'ok' : ''}>{c.key === 'site_id' ? <b>{fmt(c, r[c.key])}</b> : fmt(c, r[c.key])}</td>)}</tr>)}
+        : shown.slice(0, 500).map((r, i) => <tr key={String(r.site_id) + String(r.bill_month ?? '') + i}>{m.cols.map(c => <td key={c.key} className={((c.key==='hq_status'&&r[c.key]==='Above HQ Locked') || (c.key==='hq_excess'&&Number(r[c.key])>0) || c.key === 'excess_kwh' || (c.key === 'rms_status' && r[c.key] === 'Above RMS') || (c.key === 'excess_vs_rms_kwh' && Number(r[c.key]) > 0) || (c.key === 'visit_status' && /overdue/.test(String(r[c.key])))) ? 'bad' : (c.key === 'visit_status' && /done/.test(String(r[c.key]))) ? 'ok' : ''}>{c.key === 'site_id' ? <b>{fmt(c, r[c.key])}</b> : fmt(c, r[c.key])}</td>)}</tr>)}
         {!busy && !shown.length && <tr><td colSpan={m.cols.length} className="mg-bill-empty-row">No rows.</td></tr>}</tbody></table></div>
     {shown.length > 500 && <small>Showing 500 of {shown.length.toLocaleString()} — the Excel export has all rows.</small>}
   </section>;
