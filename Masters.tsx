@@ -100,7 +100,12 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
       const raw=await readTable(file);
       const allAccess=await client.rpc('meter_all_regions');
       if(allAccess.error)throw allAccess.error;
-      const regions=allAccess.data===true?['Central-1','Central-2','Central-3','Central-4','Central-5','Central-6']:[region];
+      const [keys,assigned]=await Promise.all([client.rpc('meter_my_region_keys'),client.rpc('meter_my_assigned_codes')]);
+      if(keys.error||assigned.error)throw Error(keys.error?.message??assigned.error?.message);
+      const regionKeys=new Set<string>((keys.data??[]).map((x:string)=>x.toLowerCase().replace(/[^a-z0-9]/g,'')));
+      const assignedCodes=new Set<string>(assigned.data??[]);
+      const regions=['Central-1','Central-2','Central-3','Central-4','Central-5','Central-6'];
+      const canWrite=(id:string,sr:string)=>allAccess.data===true||assignedCodes.has(id)||regionKeys.has(sr.toLowerCase().replace(/[^a-z0-9]/g,''))||regionKeys.has(sr.toLowerCase().replace('central-','c'));
       const scope=new Map<string,string>();
       for(const sr of regions){
         for(let offset=0;;offset+=1000){
@@ -116,12 +121,12 @@ export default function Masters({ client, region }: { client: SupabaseClient; re
         const get=(name:string)=>{const k=Object.keys(r).find(k=>k.trim().toLowerCase()===name.toLowerCase());return k? r[k]:undefined;};
         const id=String(get('Name')??'').trim(), sub=String(get('SubRegion')??'').trim();
         const h=Number(get('Per Hour(RMS)')), m=Number(get('RMS Criteria'));
-        if(scope.get(id)!==sub||!Number.isFinite(h)||!Number.isFinite(m)||h<=0||m<=0){skipped++;continue;}
+        if(scope.get(id)!==sub||!canWrite(id,sub)||!Number.isFinite(h)||!Number.isFinite(m)||h<=0||m<=0){skipped++;continue;}
         const old=map.get(id);if(old&&(old.hourly!==h||old.monthly!==m))throw Error('Conflicting duplicate Site ID '+id);
         map.set(id,{site_id:id,hourly:h,monthly:m});
       }
       const list=[...map.values()];
-      if(!list.length)throw Error('No valid matching rows. Required headers: Name, SubRegion, RMS Criteria, Per Hour(RMS).');
+      if(!list.length)throw Error('No valid sites within your RMS write permissions. Use an authorized RM or admin account; verify Excel headers Name, SubRegion, RMS Criteria, Per Hour(RMS).');
       const summary=regions.map(sr=>sr+': '+list.filter(r=>scope.get(r.site_id)===sr).length).join('\n');
       if(!confirm('Import RMS working — '+list.length+' sites\n'+summary+'\n'+skipped+' rows skipped. Existing values for missing or invalid sites will be retained.')){setImp(null);return;}
       let done=0;
