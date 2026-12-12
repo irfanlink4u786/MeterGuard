@@ -250,6 +250,12 @@ function parseLescoMdi(items: Item[]): Table | null {
   const units = uO != null && uP != null ? uO + uP : null;
   const base = { offPeak: o.v, peak: p.v, total: r2(o.v + p.v), mf, units, estimated: false };
   if (presVals.length > 2) return { ...base, verified: false, note: 'The meter table has more than two rows (meter replaced?). Check the readings on the bill.' };
+  if (prevVals.length === 2 && (uO == null || uP == null) && mfVals.length >= 1 && mfVals.every(v=>v===mf)) {
+    const expected = r2((o.v-prevVals[0].v+p.v-prevVals[1].v)*mf);
+    const candidates = items.filter(i=>i.page===unitsH.page && Math.abs(i.y-unitsH.y)<=16 && center(i)>unitsH.x1 && center(i)<prevs[1].x0-8 && /^\d[\d,]*(?:\.\d+)?$/.test(i.str.trim())).map(i=>num(i.str.trim()));
+    if(o.v>=prevVals[0].v && p.v>=prevVals[1].v && expected>0 && candidates.length===1 && candidates[0]!=null && close(expected,candidates[0])) return {...base,units:candidates[0],verified:true,note:null};
+    if(o.v>=prevVals[0].v && p.v>=prevVals[1].v && expected>0 && candidates.length===0) return {...base,units:expected,verified:false,note:'Units calculated from previous and present readings × MF; printed units not independently verified.'};
+  }
   if (prevVals.length < 2 || uO == null || uP == null) return { ...base, verified: false, note: 'Units on the bill could not be read, so the readings were not checked. Compare them with the PDF.' };
   const same = o.v === prevVals[0].v && p.v === prevVals[1].v;
   if (same && units! > 0) return { ...base, verified: false, estimated: true, note: `Meter not read: present readings equal last month's, yet ${units} units were billed (estimated / average billing). Raise with LESCO.` };
