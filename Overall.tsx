@@ -65,7 +65,7 @@ export default function Overall({ client, regions, onBack, onOpen }: { client: S
     {regions.map(r => <Loader key={r.key} client={client} region={r.key} onData={onData} />)}
     <header className="mg-overall-head" style={{minHeight:160,padding:'24px 28px',background:'linear-gradient(90deg,#022d25 0%,rgba(3,53,47,.98) 42%,rgba(3,53,47,.55) 72%,rgba(2,38,42,.12) 100%),url(/brand/zte-technician.jpg) right center/auto 150% no-repeat,#03352f',justifyContent:'flex-start',gap:24,flexWrap:'wrap',color:'#fff'}}>
       <button type="button" onClick={onBack}><ArrowLeft size={16} /> Sub-regions</button>
-      <div><small>ZONG 5G · METER GUARD</small><h1>{centralPage==="project"?"Central Project":centralPage==="rms"?"RMS Working Uploader":"Central Overview"}</h1><p>Latest bills of every sub-region{months.length ? ` (${months.map(monthLabel).join(' / ')})` : ''} against criteria +10%.{loading > 0 ? ` Loading ${loading} sub-region${loading > 1 ? 's' : ''}…` : ''}</p></div>
+      <div><small>MS VENDOR · METER GUARD</small><h1>{centralPage==="project"?"Central Project":centralPage==="rms"?"RMS Working Uploader":"Central Overview"}</h1><p>Latest bills of every sub-region{months.length ? ` (${months.map(monthLabel).join(' / ')})` : ''} against criteria +10%.{loading > 0 ? ` Loading ${loading} sub-region${loading > 1 ? 's' : ''}…` : ''}</p></div>
     </header>
 
     <div hidden={centralPage!=="rms"}><Masters client={client} region="Central-1" centralUpload /></div>
