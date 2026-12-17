@@ -9,7 +9,7 @@ import { dayIn, monthBefore, nextOnDay, useReadingDays, type ReadingDay } from '
 // site's predicted DISCO reading date, and the monthly bill = rate x hours between two DISCO reading dates.
 
 export type ReconSite = { id: string; site_code: string; grid: string | null; sub_region: string | null; cluster_owner: string | null; monthly_limit: number | null };
-export type ReconReading = { id: string; site_id: string; reading_at: string; total_register: number | null; peak?: number | null; off_peak?: number | null; total_photo_path?: string | null; submitter_name?: string | null; submitter_mobile?: string | null };
+export type ReconReading = { id: string; site_id: string; reading_at: string; total_register: number | null; peak?: number | null; off_peak?: number | null; total_photo_path?: string | null; peak_photo_path?: string | null; off_peak_photo_path?: string | null; submitter_name?: string | null; submitter_mobile?: string | null };
 export type ReconCycle = { id: string; site_id: string; billing_month: string; reading_date: string | null; next_reading_date?: string | null; baseline_total: number | null; baseline_peak: number | null; baseline_offpeak: number | null; multiplier: number; last_billed_kwh: number | null; bill_pdf_path: string | null };
 type Master = { site_id: string; cluster_owner?: string | null; ms_gtl?: string | null };
 
@@ -33,7 +33,7 @@ const FILTERS: { key: string; label: string; tone: Tone; test: (r: Row) => boole
 ];
 
 const n0 = (v: number) => Math.round(v).toLocaleString('en-PK');
-const n2 = (v: number) => v.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const n2 = (v: number | null | undefined) => v == null || !Number.isFinite(v) ? '—' : v.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const day = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { timeZone: 'Asia/Karachi', day: '2-digit', month: 'short' });
 const stamp = (iso: string) => new Date(iso).toLocaleString('en-PK', { timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true });
 const pct = (a: number, b: number) => { const p = Math.round((a / b - 1) * 1000) / 10; return (p > 0 ? '+' : '') + p + '%'; };
@@ -52,7 +52,8 @@ export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle 
   const hasBill = !!(cycle && cycle.reading_date && cycle.baseline_total != null);
   const r0At = hasBill ? Date.parse(cycle!.reading_date!) : null;
   const r0 = hasBill ? Number(cycle!.baseline_total) : null;
-  const field = reads.filter(r => r.total_register != null && (r0At == null || Date.parse(r.reading_at) > r0At)).sort((a, b) => Date.parse(a.reading_at) - Date.parse(b.reading_at));
+  const seen = new Set<string>();
+  const field = reads.filter(r => r.total_register != null && (r0At == null || Date.parse(r.reading_at) > r0At)).sort((a, b) => Date.parse(a.reading_at) - Date.parse(b.reading_at) || a.id.localeCompare(b.id)).filter(r => { const key = Date.parse(r.reading_at) + ':' + Number(r.total_register); if (seen.has(key)) return false; seen.add(key); return true; });
   // Without a bill, the first field reading starts the cycle.
   const start = hasBill ? null : field[0] ?? null;
   const visits = hasBill ? field : field.slice(1);
@@ -319,9 +320,10 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
 function Evidence({ row: r, client, onClose, renderCompare }: { row: Row; client: SupabaseClient | null; onClose: () => void; renderCompare?: (siteCode: string, a: number, h: number | null, m: number | null) => React.ReactNode }) {
   const [photos, setPhotos] = useState<Record<string, string>>({});
   const [compare, setCompare] = useState(false);
+  const [photoErrors, setPhotoErrors] = useState<Record<string,string>>({});
   useEffect(() => {
-    let live = true; setPhotos({});
-    (async () => { for (const v of [r.v1, r.v2]) { if (!v?.total_photo_path || !client) continue; const { data } = await client.storage.from('meter-evidence').createSignedUrl(v.total_photo_path, 600); if (live && data?.signedUrl) setPhotos(p => ({ ...p, [v.id]: data.signedUrl })); } })();
+    let live = true; setPhotos({}); setPhotoErrors({});
+    (async () => { for (const v of [r.v1, r.v2]) { if (!v) continue; for (const path of [v.total_photo_path,v.peak_photo_path,v.off_peak_photo_path]) { if (!path) continue; try { if (!client) throw Error('Storage connection unavailable'); const {data,error}=await client.storage.from('meter-evidence').createSignedUrl(path,600); if(error||!data?.signedUrl) throw Error(error?.message||'Photo unavailable'); if(live)setPhotos(p=>({...p,[path]:data.signedUrl})); } catch(e){if(live)setPhotoErrors(p=>({...p,[path]:e instanceof Error?e.message:'Photo unavailable'}));} } } })();
     return () => { live = false; };
   }, [r.v1?.id, r.v2?.id, client]);
   useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [onClose]);
@@ -329,7 +331,7 @@ function Evidence({ row: r, client, onClose, renderCompare }: { row: Row; client
   const t = TONE[r.tone];
   const baseAt = r.r0At, base = r.r0;
   const hrs = (a: string | number, b: string | number) => (Date.parse(String(typeof b === 'number' ? new Date(b).toISOString() : b)) - Date.parse(String(typeof a === 'number' ? new Date(a).toISOString() : a))) / H;
-  const photo = (v: ReconReading) => photos[v.id] ? <a href={photos[v.id]} target="_blank" rel="noopener noreferrer"><img src={photos[v.id]} alt={`Total register photo, ${stamp(v.reading_at)}`} /></a> : <div className="recon-nophoto">{v.total_photo_path ? 'Loading photo…' : 'No total-register photo'}</div>;
+  const photo = (v: ReconReading) => ([['Total',v.total_photo_path],['Peak',v.peak_photo_path],['Off-peak',v.off_peak_photo_path]] as const).map(([label,path])=><div key={label}><b>{label}</b>{path&&photos[path]&&!photoErrors[path]?<a href={photos[path]} target="_blank" rel="noopener noreferrer"><img src={photos[path]} alt={label+' register photo, '+stamp(v.reading_at)} onError={()=>setPhotoErrors(p=>({...p,[path]:'Image could not be loaded'}))}/></a>:<div className="recon-nophoto">{path?(photoErrors[path]||'Loading photo…'):'No photo submitted'}</div>}</div>);
   return <div className="recon-overlay" role="dialog" aria-modal="true" aria-label={`Evidence for site ${r.site.site_code}`} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
     <aside className="recon-drawer">
       <div className="recon-drawer-head"><div><span>EVIDENCE · HOW THE EXPECTED BILL WAS CALCULATED</span><h3>Site {r.site.site_code}</h3><small>{r.site.sub_region} · {r.site.grid || 'No grid'} · {r.co} / {r.gtl} · MF {r.mf}</small></div><button type="button" aria-label="Close evidence" onClick={onClose}>×</button></div>
