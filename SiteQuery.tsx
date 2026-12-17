@@ -7,6 +7,7 @@ import BillVerification from './BillVerification';
 type Site = { id: string; site_code: string; site_name: string | null; grid: string | null; sub_region: string | null; cluster_owner: string | null; monthly_limit: number | null; disco: string | null; revenue_category: string | null; priority: string | null };
 type Account = { disco: string | null; consumer_id: string | null; reference_no: string | null; source: string | null };
 type Cycle = { billing_month: string; reading_date: string | null; issuance_date: string | null; baseline_total: number | null; baseline_peak: number | null; baseline_offpeak: number | null; multiplier: number | null; last_billed_kwh: number | null; bill_pdf_path: string | null };
+type Rca = {bill_month:string;rca_category:string|null;rca_reason:string|null;rca_status:string|null;sub_region:string|null};
 type Reading = { connection_status: string; cp_theft_observed: boolean|null; supervisor_name: string|null; reading_at: string; total_register: number | null; peak: number | null; off_peak: number | null; submitter_name: string | null };
 type MonthRow = { month: string; hq: number | null; criteria: number | null; amount: number | null; billKwh: number | null; mdi: number | null; billRs: number | null; payment: number | null; status: string | null };
 
@@ -28,6 +29,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
   const [rows, setRows] = useState<MonthRow[]>([]);
   const rowsRef = useRef<MonthRow[]>([]); rowsRef.current = rows;
   const [cycles, setCycles] = useState<Cycle[]>([]);
+  const [rca,setRca]=useState<Rca[]>([]);const [rcaError,setRcaError]=useState('');
   const [readings, setReadings] = useState<Reading[]>([]);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [dlUrl, setDlUrl] = useState<string | null>(null);
@@ -66,13 +68,13 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
   }
 
   async function open(s: Site) {
-    setSite(null);setRows([]);setAccounts([]);setCycles([]);setReadings([]);
+    setSite(null);setRows([]);setAccounts([]);setCycles([]);setReadings([]);setRca([]);setRcaError('');
     const allowed=await client.from('mg_site_db').select('site_id').eq('site_id',s.site_code).maybeSingle();
     if(allowed.error||!allowed.data){setMatches([]);setErr(allowed.error?'Unable to verify CMPAK site scope.':'Site outside CMPAK billing scope.');return;}
     setSite(s); setMatches([]); setQ(s.site_code); setErr(''); setBusy(true); setPdfUrl(null); setDlUrl(null); setHistNote('');
     try {
       const from = START + '-01';
-      const [acc, hq, master, cp, lines, cyc, rd] = await Promise.all([
+      const [acc, hq, master, cp, lines, cyc, rd, rc] = await Promise.all([
         client.from('meter_site_accounts').select('disco,consumer_id,reference_no,source').eq('site_id', s.id),
         client.from('mg_hq_billing_history').select('billing_month,billed_kwh,hq_criteria_kwh,billing_status').eq('site_id', s.site_code).gte('billing_month', from),
         client.from('mg_master_billing_consumption').select('billing_month,billed_kwh,bill_amount').eq('site_id', s.site_code).gte('billing_month', from),
@@ -80,6 +82,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
         client.from('meter_bill_history_lines').select('month,kwh,mdi,bill_amount,payment').eq('site_id', s.id).order('month'),
         client.from('meter_billing_cycles').select('billing_month,reading_date,issuance_date,baseline_total,baseline_peak,baseline_offpeak,multiplier,last_billed_kwh,bill_pdf_path').eq('site_id', s.id).order('billing_month', { ascending: false }).limit(12),
         client.from('meter_readings').select('reading_at,total_register,peak,off_peak,submitter_name,connection_status,cp_theft_observed,supervisor_name').eq('site_id', s.id).order('reading_at', { ascending: false }).limit(500),
+        client.from('mg_master_high_bills').select('bill_month,rca_category,rca_reason,rca_status,sub_region').eq('site_id',s.site_code).order('bill_month',{ascending:false}),
       ]);
       setAccounts((acc.data as Account[]) ?? []);
       const byMonth = new Map<string, MonthRow>();
@@ -92,7 +95,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
       const first = [START, ...byMonth.keys()].sort()[0];
       setRows(monthsFrom(first, now).map(m => byMonth.get(m) ?? { month: m, hq: null, criteria: null, amount: null, billKwh: null, mdi: null, billRs: null, payment: null, status: null }).reverse());
       const cs = (cyc.data as Cycle[]) ?? []; setCycles(cs);
-      setReadings((rd.data as Reading[]) ?? []);
+      setReadings((rd.data as Reading[]) ?? []);setRca((rc.data as Rca[])??[]);if(rc.error)setRcaError(rc.error.message);if(rd.error)setErr(rd.error.message);
       const latest = cs.find(c => c.bill_pdf_path);
       if (latest?.bill_pdf_path) {
         const name = `Bill_${s.site_code}_${latest.billing_month.slice(0, 7)}.pdf`;
@@ -112,7 +115,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
   const peak = Math.max(1, ...rows.map(r => Math.max(r.hq ?? 0, r.billKwh ?? 0, r.criteria ?? limit ?? 0)));
   const latestBill = cycles.find(c => c.bill_pdf_path) ?? cycles[0];
 
-  const ordered=cycles.filter(c=>c.reading_date&&c.baseline_total!=null&&c.bill_pdf_path).sort((a,b)=>Date.parse(a.reading_date!)-Date.parse(b.reading_date!));
+  const ordered=cycles.filter(c=>c.reading_date&&c.baseline_total!=null ).sort((a,b)=>Date.parse(a.reading_date!)-Date.parse(b.reading_date!));
   const comparisons=ordered.map((base,i)=>{
     const next=ordered[i+1];const start=Date.parse(base.reading_date!);const end=next?Date.parse(next.reading_date!):Infinity;
     const visits=readings.filter(r=>r.total_register!=null&&Date.parse(r.reading_at)>start&&Date.parse(r.reading_at)<end).sort((a,b)=>Date.parse(a.reading_at)-Date.parse(b.reading_at));
@@ -147,6 +150,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
         <div><span>Latest bill</span><strong>{latestBill ? monthLabel(latestBill.billing_month.slice(0, 7)) : '—'}</strong><em>Total reading {fmt(latestBill?.baseline_total, 2)}</em></div>
         <div><span>Latest field reading</span><strong>{fmt(readings[0]?.total_register, 2)}</strong><em>{dateLabel(readings[0]?.reading_at ?? null)}</em></div>
       </div>
+      {!busy&&<div className="mg-sq-card"><h4>Regional RCA · {site.sub_region}</h4>{rcaError?<p>RCA unavailable: {rcaError}</p>:rca.length===0?<p>No regional high-billing RCA record found.</p>:<div className="mg-sq-table"><table><thead><tr><th>Month</th><th>Category</th><th>RCA reason</th><th>Status</th></tr></thead><tbody>{rca.map((x,i)=><tr key={i}><td>{x.bill_month}</td><td>{x.rca_category??'—'}</td><td>{x.rca_reason?.trim()||'Not submitted'}</td><td>{x.rca_status||'Pending'}</td></tr>)}</tbody></table></div>}</div>}
       {!busy&&<BillVerification key={site.id} client={client} cycles={cycles}/>}
       {!busy&&<div className="mg-sq-card"><h4>Visit effectiveness &amp; historical forecast</h4><p className="mg-sq-note">Reconstructed 30-day forecasts from one or two saved visits in each original bill cycle. Not a stored forecast snapshot.</p>{comparisons.length===0?<p>No eligible bill cycle.</p>:comparisons.map(x=><div key={x.base.billing_month} style={{marginBottom:16}}><h4>{monthLabel(x.base.billing_month.slice(0,7))}</h4><div className="mg-sq-kpis"><div><span>Before / after first visit</span><strong>{fmt(x.before,1)} / {fmt(x.after,1)}</strong><em>kWh/day · reduction {fmt(x.reduction,1)}%</em></div><div><span>Forecast / next bill</span><strong>{fmt(x.units)} / {fmt(x.actual)}</strong><em>kWh · variance {fmt(x.units!=null&&x.actual!=null?x.actual-x.units:null)}</em></div><div><span>Rectification verification</span><strong>{x.confirmed?'Confirmed':'Not confirmed'}</strong><em>{x.confirmed?'Field team appreciation · responsible supervisor requires verification':'Requires documented connection removal and reduced consumption'}</em></div></div></div>)}</div>}
       {busy ? <p className="mg-sq-hint">Loading site…</p> : <div className="mg-sq-grid">
@@ -160,9 +164,9 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
               <td>{fmt(r.mdi, 1)}</td>
               <td className="mg-sq-barcol"><div className="mg-sq-bar"><i style={{ width: `${((kwh ?? 0) / peak) * 100}%` }} className={pct != null && pct > 10 ? 'bad' : ''} />{c ? <s style={{ left: `${(c / peak) * 100}%` }} /> : null}</div></td>
             </tr>; })}</tbody></table></div>
-          {readings.length > 0 && <><h4 style={{ marginTop: 18 }}>Recent field readings</h4>
-            <div className="mg-sq-table"><table><thead><tr><th>Date</th><th>Total</th><th>Peak</th><th>Off-peak</th><th>By</th></tr></thead>
-              <tbody>{readings.map((x, i) => <tr key={i}><td>{dateLabel(x.reading_at)}</td><td><b>{fmt(x.total_register, 2)}</b></td><td>{fmt(x.peak, 2)}</td><td>{fmt(x.off_peak, 2)}</td><td>{x.submitter_name ?? '—'}</td></tr>)}</tbody></table></div></>}
+          {readings.length > 0 && <><h4 style={{ marginTop: 18 }}>Complete field visit history ({readings.length})</h4>
+            <div className="mg-sq-table"><table><thead><tr><th>Date</th><th>Total</th><th>Peak</th><th>Off-peak</th><th>By</th><th>Connection</th><th>CP theft</th><th>Supervisor</th></tr></thead>
+              <tbody>{readings.map((x, i) => <tr key={i}><td>{new Date(x.reading_at).toLocaleString('en-GB',{timeZone:'Asia/Karachi'})}</td><td><b>{fmt(x.total_register, 2)}</b></td><td>{fmt(x.peak, 2)}</td><td>{fmt(x.off_peak, 2)}</td><td>{x.submitter_name ?? '—'}</td><td>{x.connection_status??'—'}</td><td>{x.cp_theft_observed==null?'—':x.cp_theft_observed?'Yes':'No'}</td><td>{x.supervisor_name??'—'}</td></tr>)}</tbody></table></div></>}
         </div>
         <div className="mg-sq-card mg-sq-pdf">
           <h4><FileText size={16} /> Latest DISCO bill {latestBill ? '· ' + monthLabel(latestBill.billing_month.slice(0, 7)) : ''}</h4>
