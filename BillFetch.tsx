@@ -34,14 +34,15 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   }, [ext]);
   const [state, setState] = useState<Record<string, State>>({});
   const [running, setRunning] = useState(false);
-  const [view,setView]=useState<'coverage'|'fetch'>('coverage');
+  const [view,setView]=useState<'coverage'|'fetch'>('fetch');
   const [coverageMonth,setCoverageMonth]=useState(()=>{const d=new Date(Date.now()+5*3600e3);return new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()-1,1)).toISOString().slice(0,7)});
   const [coverageFilter,setCoverageFilter]=useState('all');
   const [coverageGrid,setCoverageGrid]=useState('');
   const [coverageSearch,setCoverageSearch]=useState('');
   const [coveragePage,setCoveragePage]=useState(1);
   const [coverageError,setCoverageError]=useState('');
-  const [onlyDue, setOnlyDue] = useState(true);
+  const onlyDue = true;
+  const [fetchTab,setFetchTab]=useState<'pending'|'saved'|'missing'>('pending');
   const [disco, setDisco] = useState('all');
   const [current, setCurrent] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'warn' | 'err' | 'info'; text: string } | null>(null);
@@ -95,8 +96,14 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
 
   const fetchable = (r: Row) => WEB_DISCOS.has(r.disco) && (r.disco === 'LESCO' ? !!(r.consumer || r.ref) : !!r.ref);
   const discos = useMemo(() => [...new Set(rows.filter(fetchable).map(r => r.disco))].sort(), [rows]);
-  const queue = useMemo(() => rows.filter(r => (fetchable(r) || (r.disco !== 'SUB-METER' && !r.ref && !r.consumer)) && (!onlyDue || !!r.pendingPdf || r.missing > 0 || (state[r.site.id] && !['saved', 'same', 'pending'].includes(state[r.site.id]!.status))) && (disco === 'all' || r.disco === disco)), [rows, onlyDue, disco, state]);
-  const noAccount = rows.filter(r => !fetchable(r)).length;
+  const targetMonth=coverageMonth;
+  const hasSaved=(r:Row)=>[...cycles,...fresh].some(c=>c.site_id===r.site.id&&!!c.bill_pdf_path&&c.billing_month.slice(0,7)===targetMonth);
+  const scoped=rows.filter(r=>disco==='all'||r.disco===disco);
+  const savedRows=scoped.filter(hasSaved);
+  const missingRows=scoped.filter(r=>!hasSaved(r)&&!fetchable(r));
+  const queue=scoped.filter(r=>!hasSaved(r)&&fetchable(r));
+  const noAccount=missingRows.length;
+  const visibleRows=fetchTab==='saved'?savedRows:fetchTab==='missing'?missingRows:queue;
   useEffect(() => { queueRef.current = queue; }, [queue]);
   const [acctInput, setAcctInput] = useState<Record<string, string>>({});
   const [acctMsg, setAcctMsg] = useState<Record<string, string>>({});
@@ -275,28 +282,22 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       <div style={{display:'flex',gap:8,alignItems:'center',marginTop:10}}><button type="button" disabled={coveragePage<=1} onClick={()=>setCoveragePage(p=>p-1)}>Previous</button><span>{filtered.length} sites · Page {coveragePage} / {Math.max(1,Math.ceil(filtered.length/100))}</span><button type="button" disabled={coveragePage*100>=filtered.length} onClick={()=>setCoveragePage(p=>p+1)}>Next</button></div>
     </>:<>
     <div className="mg-section-title"><Globe size={20} /> Fetch Latest Bills from the DISCO website — {region}</div>
-    <p>Press <b>Start</b>. The bill page of the next site opens with its reference number already filled in; you type only the CAPTCHA code and press Enter. The bill is then saved to MeterGuard by itself (reading, units and 12-month history), the tab closes and the next site opens. A bill is saved only when its readings check out against the units printed on it; anything else is kept here for you to check. If a bill page is open but nothing happens, press the green <b>⚡ Save this bill to MeterGuard</b> button at the bottom-right of the bill — keep this page open in another tab.</p>
+    <p>Press <b>Start</b>. The bill page of the next site opens with its reference number already filled in; you type only the CAPTCHA code and press Enter. The bill is then saved to MeterGuard by itself (reading, units and 12-month history), the tab closes and the next site opens. Saved PDFs move to Saved Bills automatically; reading extraction does not block PDF coverage. If a bill page is open but nothing happens, press the green <b>⚡ Save this bill to MeterGuard</b> button at the bottom-right of the bill — keep this page open in another tab.</p>
     {!ext && <div className="mg-bill-note warn mg-fetch-install"><PlugZap size={18} /><div><b>Install the MeterGuard Bill Fetch add-on once (Chrome or Edge).</b>
       <ol><li><a href={EXT_ZIP} download>Download the add-on</a> and unzip it (Extract All) to a folder you keep. The folder you pick in step 3 must contain <code>manifest.json</code>.</li>
         <li>Open <code>chrome://extensions</code> (Edge: <code>edge://extensions</code>) and turn on <b>Developer mode</b>.</li>
         <li>Click <b>Load unpacked</b> and choose the unzipped folder, then reload this page.</li></ol>
       <small>While a bill is saved, the browser shows "MeterGuard Bill Fetch started debugging this browser" for a second — that is how it prints the bill to PDF.</small></div></div>}
     {notice && <div className={'mg-bill-note ' + notice.kind}>{notice.text}<button type="button" onClick={() => setNotice(null)} aria-label="Dismiss">×</button></div>}
-    <div className="mg-due-chips">
-      <span className="mg-due-chip all on"><b>{queue.length}</b>{onlyDue ? 'Bills due' : 'Sites'}</span>
-      <span className="mg-due-chip ok"><b>{count('saved')}</b>Saved</span>
-      <span className="mg-due-chip due"><b>{count('same')}</b>No new bill yet</span>
-      <span className="mg-due-chip overdue"><b>{count('review') + count('error')}</b>To check</span>
-      <span className="mg-due-chip none"><b>{noAccount}</b>No reference no.</span>
-    </div>
-    <div className="mg-due-tools">
+    <div className="mg-due-chips">{([{id:'pending',label:'Pending Fetch',n:queue.length},{id:'saved',label:'Saved Bills',n:savedRows.length},{id:'missing',label:'Missing Reference',n:noAccount}] as const).map(t=><button type="button" key={t.id} className={'mg-due-chip '+(fetchTab===t.id?'on ':'')+(t.id==='saved'?'ok':t.id==='missing'?'none':'all')} onClick={()=>setFetchTab(t.id)}><b>{t.n}</b>{t.label}</button>)}</div>
+    <div className="mg-due-tools"><label>Billing month <input type="month" value={coverageMonth} onChange={e=>{if(e.target.value)setCoverageMonth(e.target.value)}} disabled={running}/></label>
       {running ? <button type="button" className="primary" onClick={stop}><Pause size={16} /> Pause after this bill</button>
-        : <button type="button" className="primary" disabled={!ext || !queue.length} onClick={start}><Play size={16} /> Start</button>}
+        : <button type="button" className="primary" disabled={!ext || !queue.length || fetchTab!=='pending'} onClick={start}><Play size={16} /> Start</button>}
       <select value={disco} onChange={e => setDisco(e.target.value)}><option value="all">All DISCOs</option>{discos.map(d => <option key={d}>{d}</option>)}</select>
-      <label className="mg-fetch-check"><input type="checkbox" checked={onlyDue} onChange={e => setOnlyDue(e.target.checked)} /> Only sites whose new bill is due</label>
+
     </div>
     <div className="table-wrap"><table className="mg-bill-table mg-due-table"><thead><tr><th>Site</th><th>DISCO</th><th>Reference / Consumer ID</th><th>Last bill in MeterGuard</th><th>Bill due</th><th>Fetch status</th><th /></tr></thead>
-      <tbody>{queue.slice(0, 300).map(r => {
+      <tbody>{visibleRows.map(r => {
         const s = state[r.site.id];
         return <tr key={r.site.id} className={current === r.site.id ? 'mg-fetch-current' : ''}>
           <td><b>{r.site.site_code}</b><small>{r.site.grid ?? ''}</small></td>
@@ -308,13 +309,13 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
                 {acctMsg[r.site.id] && <small className="bad">{acctMsg[r.site.id]}</small>}</div>}</td>
           <td>{r.latestPdf ? <button type="button" className="photo-btn" onClick={()=>void openCoveragePdf(r.latestPdf!)}>{monthLabel(r.latestPdf.billing_month)} · View PDF</button> : '— no PDF'}</td>
           <td>{r.dueMonth ? monthLabel(r.dueMonth) : r.pendingPdf ? 'PDF saved' : r.lastMonth ? 'Not yet' : 'No bill PDF yet'}{r.missing > 1 && <small>{r.missing} bills behind</small>}</td>
-          <td><span className={'mg-due-tag ' + ({ saved: 'ok', same: 'due', review: 'overdue', error: 'overdue' } as Record<string, string>)[s?.status ?? ''] }>{!s&&r.pendingPdf?'Saved':label[s?.status ?? 'pending']}</span>{s?.text && <small>{s.text}</small>}</td>
-          <td>{r.pendingPdf ? <span>Saved</span> : s?.file && s.status !== 'saved' ? <button type="button" className="photo-btn" onClick={() => download(r)}><Download size={14} /> PDF</button>
+          <td><span className={'mg-due-tag ' + ({ saved: 'ok', same: 'due', review: 'overdue', error: 'overdue' } as Record<string, string>)[s?.status ?? ''] }>{fetchTab==='saved'?'Saved':fetchTab==='missing'?'Missing reference':label[s?.status ?? 'pending']}</span>{s?.text && <small>{s.text}</small>}</td>
+          <td>{fetchTab==='saved' ? <span>Saved</span> : fetchTab==='missing' ? <span>Account required</span> : r.pendingPdf ? <span>Saved</span> : s?.file && s.status !== 'saved' ? <button type="button" className="photo-btn" onClick={() => download(r)}><Download size={14} /> PDF</button>
             : <button type="button" className="photo-btn" disabled={!ext || running || !fetchable(r)} title={fetchable(r) ? '' : 'Enter the reference no. first'} onClick={() => open(r)}><Globe size={14} /> Fetch</button>}</td>
         </tr>;
       })}
-        {!queue.length && <tr><td colSpan={7} className="mg-bill-empty-row">{onlyDue ? 'No bills due right now.' : 'No sites with a reference number.'}</td></tr>}</tbody></table></div>
-    {queue.length > 300 && <small>Showing the first 300 of {queue.length}; they are fetched in this order.</small>}
+        {!visibleRows.length && <tr><td colSpan={7} className="mg-bill-empty-row">No sites in this tab.</td></tr>}</tbody></table></div>
+    
     </>}
   </section>;
 }
