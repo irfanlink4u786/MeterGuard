@@ -41,7 +41,6 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   const [coverageSearch,setCoverageSearch]=useState('');
   const [coveragePage,setCoveragePage]=useState(1);
   const [coverageError,setCoverageError]=useState('');
-  const onlyDue = true;
   const [fetchTab,setFetchTab]=useState<'pending'|'saved'|'missing'>('pending');
   const [disco, setDisco] = useState('all');
   const [current, setCurrent] = useState<string | null>(null);
@@ -97,7 +96,8 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   const fetchable = (r: Row) => WEB_DISCOS.has(r.disco) && (r.disco === 'LESCO' ? !!(r.consumer || r.ref) : !!r.ref);
   const discos = useMemo(() => [...new Set(rows.filter(fetchable).map(r => r.disco))].sort(), [rows]);
   const targetMonth=coverageMonth;
-  const hasSaved=(r:Row)=>[...cycles,...fresh].some(c=>c.site_id===r.site.id&&!!c.bill_pdf_path&&c.billing_month.slice(0,7)===targetMonth);
+  const savedIds=new Set([...cycles,...fresh].filter(c=>!!c.bill_pdf_path&&c.billing_month.slice(0,7)===targetMonth).map(c=>c.site_id));
+  const hasSaved=(r:Row)=>savedIds.has(r.site.id);
   const scoped=rows.filter(r=>disco==='all'||r.disco===disco);
   const savedRows=scoped.filter(hasSaved);
   const missingRows=scoped.filter(r=>!hasSaved(r)&&!fetchable(r));
@@ -240,7 +240,6 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
 
   const start = () => { runningRef.current = true; setRunning(true); currentRef.current = null; next(); };
   const stop = () => { runningRef.current = false; setRunning(false); };
-  const count = (s: Status) => (s === 'saved' ? rows : queue).filter(r => state[r.site.id]?.status === s).length;
   const download = (r: Row) => { const f = state[r.site.id]?.file; if (!f) return; const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = `Bill_${r.site.site_code}_${state[r.site.id]?.month ?? 'latest'}.pdf`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
 
   const shiftMonth=(m:string,n:number)=>{const [y,mo]=m.split('-').map(Number);return new Date(Date.UTC(y,mo-1+n,1)).toISOString().slice(0,7)};
@@ -310,7 +309,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
           <td>{r.latestPdf ? <button type="button" className="photo-btn" onClick={()=>void openCoveragePdf(r.latestPdf!)}>{monthLabel(r.latestPdf.billing_month)} · View PDF</button> : '— no PDF'}</td>
           <td>{r.dueMonth ? monthLabel(r.dueMonth) : r.pendingPdf ? 'PDF saved' : r.lastMonth ? 'Not yet' : 'No bill PDF yet'}{r.missing > 1 && <small>{r.missing} bills behind</small>}</td>
           <td><span className={'mg-due-tag ' + ({ saved: 'ok', same: 'due', review: 'overdue', error: 'overdue' } as Record<string, string>)[s?.status ?? ''] }>{fetchTab==='saved'?'Saved':fetchTab==='missing'?'Missing reference':label[s?.status ?? 'pending']}</span>{s?.text && <small>{s.text}</small>}</td>
-          <td>{fetchTab==='saved' ? <span>Saved</span> : fetchTab==='missing' ? <span>Account required</span> : r.pendingPdf ? <span>Saved</span> : s?.file && s.status !== 'saved' ? <button type="button" className="photo-btn" onClick={() => download(r)}><Download size={14} /> PDF</button>
+          <td>{fetchTab==='saved' ? <span>Saved</span> : fetchTab==='missing' ? <span>Account required</span> : s?.file && s.status !== 'saved' ? <button type="button" className="photo-btn" onClick={() => download(r)}><Download size={14} /> PDF</button>
             : <button type="button" className="photo-btn" disabled={!ext || running || !fetchable(r)} title={fetchable(r) ? '' : 'Enter the reference no. first'} onClick={() => open(r)}><Globe size={14} /> Fetch</button>}</td>
         </tr>;
       })}
