@@ -145,26 +145,30 @@ function CycleKpis({row:r, history, reads}:{row:Row;history:ReconCycle[];reads:R
   const start=Date.parse(c.reading_date!), end=c.next_reading_date?Date.parse(c.next_reading_date):start+30*D;
   const cutoff=Math.min(end,next?Date.parse(next.reading_date!):end);
   const visits=reads.filter(v=>v.total_register!=null&&Date.parse(v.reading_at)>start&&Date.parse(v.reading_at)<cutoff).sort((a,b)=>Date.parse(a.reading_at)-Date.parse(b.reading_at));
-  const a=visits[0],b=visits[1],mf=Number(c.multiplier)||1;
-  if(!a||!b)return null;
+  const a=visits[0],mf=Number(c.multiplier)||1;
+  if(!a||end<=start)return null;
   const before=(Number(a.total_register)-Number(c.baseline_total))*mf/((Date.parse(a.reading_at)-start)/H);
-  const after=(Number(b.total_register)-Number(a.total_register))*mf/((Date.parse(b.reading_at)-Date.parse(a.reading_at))/H);
-  if(!Number.isFinite(before)||!Number.isFinite(after)||before<0||after<0||before>60||after>60||end<=start)return null;
-  return {before,after,forecast:(Number(b.total_register)-Number(c.baseline_total))*mf+after*(end-Date.parse(b.reading_at))/H,a,b};
+  if(!Number.isFinite(before)||before<0||before>60)return null;
+  const b=visits.find(v=>Date.parse(v.reading_at)>Date.parse(a.reading_at)&&Number(v.total_register)>=Number(a.total_register));
+  const candidate=b?(Number(b.total_register)-Number(a.total_register))*mf/((Date.parse(b.reading_at)-Date.parse(a.reading_at))/H):null;
+  const after=candidate!=null&&Number.isFinite(candidate)&&candidate>=0&&candidate<=60?candidate:null;
+  const latest=after!=null&&b?b:a;
+  const forecast=(Number(latest.total_register)-Number(c.baseline_total))*mf+(after??before)*(end-Date.parse(latest.reading_at))/H;
+  return {before,after,forecast,a,b};
  };
  const current=r.cycle?.bill_pdf_path?calc(r.cycle):null;
  const previous=ordered.length>1?calc(ordered[ordered.length-2],ordered[ordered.length-1]):null;
  const result=current||previous;
  const actual=previous?ordered[ordered.length-1].last_billed_kwh:null;
- const reduction=result&&result.before>0?(1-result.after/result.before)*100:null;
+ const reduction=result&&result.after!=null&&result.before>0?(1-result.after/result.before)*100:null;
  const start=r.r0At, end=r.nextAt;
  const date=(v:number)=>day(new Date(v).toISOString());
  const schedule=(a:number,b:number,done:boolean)=>date(a)+' – '+date(b)+' · '+(done?'Completed':Date.now()>b+D?'Overdue':Date.now()>=a?'Due':'Upcoming');
  const tile=(label:string,body:React.ReactNode)=><div style={{border:'1px solid #cde0d8',borderRadius:10,padding:10,minWidth:0,background:'#f5faf7'}}><strong style={{fontSize:12,color:'#0b6851'}}>{label}</strong><div style={{fontSize:13,lineHeight:1.5,marginTop:5,overflowWrap:'anywhere'}}>{body}</div></div>;
  return <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,220px),1fr))',gap:8,marginTop:10}}>
- {tile('SECURITY INTERVENTION EFFECTIVENESS',result?<><b>{n2(result.before)} → {n2(result.after)} kWh/h</b><br/><span style={{color:reduction!=null&&reduction>0?'#0b6b34':reduction!=null&&reduction<0?'#b0122f':'#475569'}}>{reduction==null?'Zero baseline':reduction>0?n2(reduction)+'% reduced':reduction<0?n2(-reduction)+'% increased':'No change'}</span><br/><small>{reduction!=null&&reduction>0?'Positive improvement — supervisor appreciation subject to verified illegal connection removal.':'Compare visit evidence before closure.'}</small></>:'Awaiting valid bill and two visits')}
+ {tile('SECURITY INTERVENTION EFFECTIVENESS',result&&result.after!=null?<><b>{n2(result.before)} → {n2(result.after)} kWh/h</b><br/><span style={{color:reduction!=null&&reduction>0?'#0b6b34':reduction!=null&&reduction<0?'#b0122f':'#475569'}}>{reduction==null?'Zero baseline':reduction>0?n2(reduction)+'% reduced':reduction<0?n2(-reduction)+'% increased':'No change'}</span><br/><small>{reduction!=null&&reduction>0?'Positive improvement — supervisor appreciation subject to verified illegal connection removal.':'Compare visit evidence before closure.'}</small></>:'Awaiting valid bill and two visits')}
  {tile('SUGGESTED VISIT DATES',start!=null&&end!=null&&end-start>=14*D?<><b>1st: {date(start+4*D)}</b><br/>{schedule(start+D,start+7*D,!!r.v1)}<br/><b>2nd: {date(end-4*D)}</b><br/>{schedule(end-7*D,end-D,!!r.v2)}<br/><small>Next reading: {date(end)}{r.nextEstimated?' (estimated)':''}</small></>:'Awaiting valid billing dates')}
- {tile('FORECAST VS ACTUAL NEXT BILL',previous?<><b>{n0(previous.forecast)} kWh forecast</b><br/>Actual: {actual==null?'Awaiting billed units':n0(Number(actual))+' kWh'}<br/>{actual!=null&&<span>Variance: {n0(Number(actual)-previous.forecast)} kWh {previous.forecast>0?'('+pct(Number(actual),previous.forecast)+')':''}</span>}<br/><small>Previous cycle · reconstructed from first two visits</small>{current&&<><br/>Current forecast: {n0(current.forecast)} kWh</>}</>:current?<><b>{n0(current.forecast)} kWh</b><br/>Awaiting next bill</>:'Awaiting two valid visits')}
+ {tile('FORECAST VS ACTUAL NEXT BILL',previous?<><b>{n0(previous.forecast)} kWh forecast</b><br/>Actual: {actual==null?'Awaiting billed units':n0(Number(actual))+' kWh'}<br/>{actual!=null&&<span>Variance: {n0(Number(actual)-previous.forecast)} kWh {previous.forecast>0?'('+pct(Number(actual),previous.forecast)+')':''}</span>}<br/><small>Previous cycle · reconstructed from valid visit readings</small>{current&&<><br/>Current forecast: {n0(current.forecast)} kWh</>}</>:current?<><b>{n0(current.forecast)} kWh</b><br/>Awaiting next bill<br/><small>{current.after==null?'Based on first visit · second visit optional':'Updated using second visit'}</small></>:'Awaiting last bill and one valid visit')}
  </div>;
 }
 
