@@ -66,9 +66,6 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
 
   // Bills saved since the page loaded (Bulk Upload, Fetch, Save-this-bill) count straight away.
   const [fresh, setFresh] = useState<BillCycle[]>([]);
-  const [manualReview,setManualReview]=useState<string|null>(null);
-  const [reviewFields,setReviewFields]=useState<Record<string,string>>({});
-  const [reviewBusy,setReviewBusy]=useState(false);
   useEffect(() => {
     const on = (e: Event) => { const d = (e as CustomEvent).detail as BillCycle; if (d?.site_id && d.bill_pdf_path) setFresh(x => [...x, d]); };
     window.addEventListener('mg-bill-saved', on);
@@ -147,10 +144,11 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       setRow(r.site.id, { status: 'same', month, text: `The DISCO still shows the ${monthLabel(month)} bill — already in MeterGuard. Try again after the new bill is issued.` }); return;
     }
     if(retained && (month!==retained.billing_month.slice(0,7)||!ids.some(i=>known.includes(i)))){setRow(r.site.id,{status:'review',text:'Saved PDF: account or billing month could not be confirmed.'});return;}
-    const ok = bill.verified && !bill.estimated && !bill.note && bill.readingDate && bill.total != null && month;
+    const officialDate = bill.printedReadingDate ?? null;
+    const ok = officialDate && bill.total != null && Number.isFinite(Number(bill.total)) && month;
     if (!ok) {
       const reason=bill.note || [!bill.verified?'Units validation failed':'',bill.estimated?'Estimated readings':'',!bill.readingDate?'Reading date missing':'',bill.total==null?'Register missing':''].filter(Boolean).join('; ') || 'Validation incomplete';
-      if(retained){setRow(r.site.id,{status:'review',text:'PDF saved — '+reason});return;}
+      if(retained){setRow(r.site.id,{status:'saved',text:'PDF saved — baseline unavailable'});return;}
       if (!month || !/^\d{4}-\d{2}$/.test(month)) {setRow(r.site.id,{status:'review',text:'Billing month could not be identified; confirm month before saving.'});return;}
       try {
         const existing=await client.from('meter_billing_cycles').select('bill_pdf_path').eq('site_id',r.site.id).eq('billing_month',month+'-01').maybeSingle();
@@ -161,14 +159,14 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
         if(up.error)throw Error(up.error.message);
         const res=await client.from('meter_billing_cycles').upsert({site_id:r.site.id,billing_month:month+'-01',bill_pdf_path:path,bill_pdf_page:1},{onConflict:'site_id,billing_month'});
         if(res.error){await client.storage.from('meter-bills').remove([path]);throw Error(res.error.message);}
-        setFresh(x=>[...x,{site_id:r.site.id,billing_month:month+'-01',bill_pdf_path:path,reading_date:null} as BillCycle]);setRow(r.site.id,{status:'review',month,text:'PDF saved — '+reason});onSaved();
+        setFresh(x=>[...x,{site_id:r.site.id,billing_month:month+'-01',bill_pdf_path:path,reading_date:null} as BillCycle]);setRow(r.site.id,{status:'saved',month,text:'PDF saved — baseline unavailable: '+reason});onSaved();
       } catch(e){setRow(r.site.id,{status:'error',text:e instanceof Error?e.message:String(e)});}
       return;
     }
     try {
       const path = retained?.bill_pdf_path || `${r.site.id}/${month}-${crypto.randomUUID().slice(0, 8)}.pdf`;
       if(!retained){const up = await client.storage.from('meter-bills').upload(path, file, { contentType: 'application/pdf', upsert: false });if(up.error)throw Error('PDF upload failed: '+up.error.message);}
-      const readingAt = new Date(`${bill.readingDate}T${bill.readingTime ?? '12:00'}:00+05:00`).toISOString();
+      const readingAt = new Date(`${officialDate}T12:00:00+05:00`).toISOString();
       const res = await client.from('meter_billing_cycles').upsert({
         site_id: r.site.id, billing_month: month + '-01', reading_date: readingAt, issuance_date: bill.issueDate || null,
         baseline_total: bill.total, baseline_peak: bill.peak, baseline_offpeak: bill.offPeak, multiplier: bill.mf ?? 1, last_billed_kwh: bill.units,
@@ -177,30 +175,20 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       if (res.error) { if(!retained)await client.storage.from('meter-bills').remove([path]); throw Error(res.error.message); }
       window.dispatchEvent(new CustomEvent('mg-bill-saved', { detail: { site_id: r.site.id, billing_month: month + '-01', reading_date: readingAt, bill_pdf_path: path } }));
       if (bill.history?.length) await client.from('meter_bill_history_lines').upsert(bill.history.map(h => ({ site_id: r.site.id, month: h.month + '-01', kwh: h.kwh, mdi: h.mdi, bill_amount: h.bill, payment: h.payment, from_bill_month: month + '-01', updated_at: new Date().toISOString() })), { onConflict: 'site_id,month' });
-      setRow(r.site.id, { status: 'saved', month, text: `${monthLabel(month)} bill saved: read ${bill.readingDate}, total register ${nf(bill.total, 2)}, ${nf(bill.units)} units${bill.history?.length ? `, ${bill.history.length}-month history` : ''}. Reading date master updated (next reading ~${bill.readingDate!.slice(8)} of next month).` });
+      setRow(r.site.id, { status: 'saved', month, text: `${monthLabel(month)} bill saved: read ${officialDate}, total register ${nf(bill.total, 2)}, ${nf(bill.units)} units${bill.history?.length ? `, ${bill.history.length}-month history` : ''}. Reading date master updated (next reading ~${officialDate!.slice(8)} of next month).` });
       onSaved();
     } catch (e) { setRow(r.site.id, { status: 'error', text: e instanceof Error ? e.message : String(e) }); }
   }
 
   async function retrySaved(r:Row){const b=r.pendingPdf;if(!b?.bill_pdf_path)return;setRow(r.site.id,{status:'reading',text:'Reprocessing saved PDF…'});try{const {data,error}=await client.storage.from('meter-bills').download(b.bill_pdf_path);if(error||!data)throw Error(error?.message||'PDF unavailable');await handle(r,new File([data],'Bill_'+r.site.site_code+'.pdf',{type:'application/pdf'}),undefined,b);}catch(e){setRow(r.site.id,{status:'review',text:String(e)});}}
-  async function saveReviewed(r:Row){
-    const b=r.pendingPdf;if(!b?.bill_pdf_path||reviewBusy)return;
-    const f=reviewFields, n=(k:string)=>f[k]?.trim()?Number(f[k]):NaN;
-    const previous=n('previous'),total=n('total'),mf=n('mf'),units=n('units'),peak=n('peak'),off=n('offpeak');
-    const dual=!!(f.peak?.trim()||f.offpeak?.trim());
-    const date=f.date||'',ref=accountKey(f.account);
-    if(!ref||![accountKey(r.ref),accountKey(r.consumer)].filter(Boolean).includes(ref)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||date>new Date().toISOString().slice(0,10)||![previous,total,mf,units].every(Number.isFinite)||previous<0||total<previous||mf<=0||units<0||Math.abs((total-previous)*mf-units)>1||(dual&&(!Number.isFinite(peak)||!Number.isFinite(off)||peak<0||off<0||Math.abs(peak+off-total)>1))){
-      setNotice({kind:'err',text:'Check account, date and numeric readings. (Present − previous) × multiplier must match printed units; peak + off-peak must match total when supplied.'});return;
-    }
-    if(!window.confirm('Confirm these values were checked against the saved PDF for '+r.site.site_code+' · '+monthLabel(b.billing_month)+'?'))return;
-    setReviewBusy(true);
-    try{
-      const readingAt=new Date(date+'T12:00:00+05:00').toISOString();
-      const res=await client.from('meter_billing_cycles').update({reading_date:readingAt,baseline_total:total,baseline_peak:dual?peak:null,baseline_offpeak:dual?off:null,multiplier:mf,last_billed_kwh:units}).eq('site_id',r.site.id).eq('billing_month',b.billing_month).eq('bill_pdf_path',b.bill_pdf_path).is('reading_date',null).select('site_id').single();
-      if(res.error||!res.data)throw Error(res.error?.message||'No pending record updated');
-      setFresh(x=>[...x,{...b,reading_date:readingAt}]);setRow(r.site.id,{status:'saved',text:'Manually checked against saved PDF'});setManualReview(null);onSaved();setNotice({kind:'ok',text:'Verified readings saved for '+r.site.site_code});
-    }catch(e){setNotice({kind:'err',text:String(e)});}finally{setReviewBusy(false);}
-  }
+  const attempted = useRef(new Set<string>());
+  useEffect(() => {
+    if(running) return;
+    const r=rows.find(x=>x.pendingPdf?.bill_pdf_path&&!attempted.current.has(x.pendingPdf.bill_pdf_path));
+    if(!r?.pendingPdf?.bill_pdf_path)return;
+    attempted.current.add(r.pendingPdf.bill_pdf_path);
+    void retrySaved(r);
+  },[rows,state,running]);
   /** A bill saved with the "Save this bill to MeterGuard" button: the site is found from the bill's own account numbers. */
   async function manual(file: File) {
     setNotice({ kind: 'info', text: 'Bill received from the DISCO page — reading it…' });
@@ -319,9 +307,9 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
                 {!WEB_DISCOS.has(r.disco) && <select value={acctDisco[r.site.id] ?? regionDisco ?? ''} onChange={e => setAcctDisco(m => ({ ...m, [r.site.id]: e.target.value }))}><option value="">DISCO…</option>{[...WEB_DISCOS].map(d => <option key={d}>{d}</option>)}</select>}
                 {acctMsg[r.site.id] && <small className="bad">{acctMsg[r.site.id]}</small>}</div>}</td>
           <td>{r.latestPdf ? <button type="button" className="photo-btn" onClick={()=>void openCoveragePdf(r.latestPdf!)}>{monthLabel(r.latestPdf.billing_month)} · View PDF</button> : '— no PDF'}</td>
-          <td>{r.dueMonth ? monthLabel(r.dueMonth) : r.pendingPdf ? 'PDF saved — check readings' : r.lastMonth ? 'Not yet' : 'No bill PDF yet'}{r.missing > 1 && <small>{r.missing} bills behind</small>}</td>
-          <td><span className={'mg-due-tag ' + ({ saved: 'ok', same: 'due', review: 'overdue', error: 'overdue' } as Record<string, string>)[s?.status ?? ''] }>{!s&&r.pendingPdf?'PDF saved — pending':label[s?.status ?? 'pending']}</span>{s?.text && <small>{s.text}</small>}</td>
-          <td>{r.pendingPdf ? <div style={{display:'grid',gap:6}}><button type="button" className="photo-btn" disabled={running||s?.status==='reading'||reviewBusy} onClick={()=>void retrySaved(r)}>Retry verification</button><button type="button" className="photo-btn" disabled={running||s?.status==='reading'||reviewBusy} onClick={()=>{setManualReview(r.site.id);setReviewFields({});}}>Review readings</button>{manualReview===r.site.id&&<div style={{display:'grid',gap:6,minWidth:210}}><strong>Check against {monthLabel(r.pendingPdf.billing_month)} PDF</strong>{[['account','Printed reference / consumer ID'],['date','Reading date'],['previous','Previous total register'],['total','Present total register'],['mf','Multiplier'],['units','Printed billed units'],['peak','Present peak (optional)'],['offpeak','Present off-peak (optional)']].map(([k,t])=><label key={k}>{t}<input type={k==='date'?'date':'text'} value={reviewFields[k]??''} onChange={e=>setReviewFields(x=>({...x,[k]:e.target.value}))}/></label>)}<button type="button" disabled={reviewBusy} onClick={()=>void saveReviewed(r)}>Confirm verified readings</button><button type="button" disabled={reviewBusy} onClick={()=>setManualReview(null)}>Cancel</button></div>}</div> : s?.file && s.status !== 'saved' ? <button type="button" className="photo-btn" onClick={() => download(r)}><Download size={14} /> PDF</button>
+          <td>{r.dueMonth ? monthLabel(r.dueMonth) : r.pendingPdf ? 'PDF saved' : r.lastMonth ? 'Not yet' : 'No bill PDF yet'}{r.missing > 1 && <small>{r.missing} bills behind</small>}</td>
+          <td><span className={'mg-due-tag ' + ({ saved: 'ok', same: 'due', review: 'overdue', error: 'overdue' } as Record<string, string>)[s?.status ?? ''] }>{!s&&r.pendingPdf?'Saved':label[s?.status ?? 'pending']}</span>{s?.text && <small>{s.text}</small>}</td>
+          <td>{r.pendingPdf ? <span>Saved</span> : s?.file && s.status !== 'saved' ? <button type="button" className="photo-btn" onClick={() => download(r)}><Download size={14} /> PDF</button>
             : <button type="button" className="photo-btn" disabled={!ext || running || !fetchable(r)} title={fetchable(r) ? '' : 'Enter the reference no. first'} onClick={() => open(r)}><Globe size={14} /> Fetch</button>}</td>
         </tr>;
       })}
