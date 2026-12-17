@@ -4,6 +4,12 @@
 // Works on bills that contain text (online/duplicate bills). Scanned photos have no text to read.
 
 export type BillFields = {
+  photoPeak?: number | null;
+  photoOffPeak?: number | null;
+  adjustment?: number | null;
+  meterNumber?: string | null;
+  meterStatus?: string | null;
+  qr?: string | null;
   readingDate: string | null;   // yyyy-mm-dd
   readingTime?: string | null;  // HH:MM from the meter reader's photo stamp on the bill
   printedReadingDate?: string | null; // the date printed on the bill, when the photo stamp gives a different day
@@ -575,6 +581,8 @@ export async function openBillPdf(file: File, onProgress?: (message: string) => 
   }
   async function readText(items: Item[], page: number): Promise<Read> {
     const direct: Read = { ...parseBillItems(items), ocr: false };
+    const lines=toLines(items);
+    for(const line of lines){const adjustment=line.text.match(/\bADJUSTMENTS?\s*[:]?\s*(-?\d[\d,]*(?:\.\d+)?)(?:\s|$)/i);if(adjustment)direct.adjustment=Number(adjustment[1].replace(/,/g,''));const meter=line.text.match(/\bMETER\s*NO\.?\s*:?\s*([A-Z0-9-]+)/i);if(meter)direct.meterNumber=meter[1];const status=line.text.match(/\bSTATUS\s*:\s*(.*)$/i);if(status)direct.meterStatus=status[1].trim()||'OK';}
     if (!direct.hasText) return ocrPage(page);
     if (complete(direct)) return direct;
     onProgress?.('Bill layout not recognised from its text — scanning the page…');
@@ -596,6 +604,16 @@ export async function openBillPdf(file: File, onProgress?: (message: string) => 
       await pg.render({ canvasContext: cx, viewport: vp }).promise;
       const { readStampAnywhere } = await import('./meterPhoto');
       const st = await readStampAnywhere(c);
+      const {scanMeterPhoto}=await import('./meterPhoto');
+      // Locate blue watermark bands independently, then scan each associated meter image.
+      const W=c.width,H=c.height,pixels=cx.getImageData(0,0,W,H).data;
+      const bands:{top:number;bottom:number;left:number;right:number}[]=[];
+      for(let y=0;y<H;y++){let left=W,right=0,count=0;for(let x=0;x<W;x++){const i=(y*W+x)*4;if(pixels[i+2]>pixels[i]+35&&pixels[i+2]>pixels[i+1]+25&&pixels[i+2]>80){left=Math.min(left,x);right=Math.max(right,x);count++;}}if(count<12||right-left<W*.06)continue;const last=bands[bands.length-1];if(last&&y-last.bottom< H*.012){last.bottom=y;last.left=Math.min(last.left,left);last.right=Math.max(last.right,right);}else bands.push({top:y,bottom:y,left,right});}
+      const candidates=bands.filter(b=>b.bottom-b.top>=3&&b.right-b.left<W*.65);
+      const stamps:string[]=[];
+      for(let i=0;i<candidates.length;i++){const b=candidates[i];const next=candidates[i+1];const width=Math.min(W-b.left,Math.max(b.right-b.left+20,W*.22));const height=Math.min(H-b.top,width*.85,next&&next.top-b.top>width*.25?next.top-b.top:width*.85);if(height<width*.25)continue;const crop=document.createElement('canvas');crop.width=Math.round(width*2);crop.height=Math.round(height*2);crop.getContext('2d')!.drawImage(c,b.left,b.top,width,height,0,0,crop.width,crop.height);try{const blob=await new Promise<Blob|null>(resolve=>crop.toBlob(resolve,'image/png'));if(!blob)continue;const scan=await scanMeterPhoto(new File([blob],'meter.png'));if(scan.stamp.at)stamps.push(scan.stamp.at);if(scan.kwh!=null&&scan.code===5)r.photoPeak=scan.kwh;if(scan.kwh!=null&&scan.code===6)r.photoOffPeak=scan.kwh;}catch{/* independent scan failed */}}
+      if(stamps.length&&stamps.every(x=>x===stamps[0]))st.at=stamps[0];
+      try{const detector=(globalThis as unknown as {BarcodeDetector?:new(o:{formats:string[]})=>{detect(c:HTMLCanvasElement):Promise<{rawValue:string}[]>}}).BarcodeDetector;if(detector){const codes=await new detector({formats:['qr_code']}).detect(c);r.qr=codes[0]?.rawValue??null;}}catch{/* browser QR support optional */}
       if (!st.at) return r;
       const day = st.at.slice(0, 10), diff = (Date.parse(day) - Date.parse(r.readingDate)) / 864e5;
       if (diff < -3 || diff > 7) return r;
