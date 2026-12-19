@@ -10,7 +10,7 @@ import type { BillSite } from './BillUpload';
 
 export type DeskRow = { site: BillSite; disco: string; ref: string | null; consumer: string | null; ru: string };
 type SlotStatus = 'loading' | 'captcha' | 'solving' | 'saving';
-type Slot = { row: DeskRow; status: SlotStatus; image?: string | null; attempt?: number; note?: string | null; since: number };
+type Slot = { row: DeskRow; status: SlotStatus; image?: string | null; attempt?: number; note?: string | null; diag?: string; since: number };
 type Outcome = { saved: boolean; text: string };
 
 const MAX_ATTEMPTS = 4, LOAD_LIMIT = 75e3, SOLVE_LIMIT = 75e3;
@@ -104,7 +104,7 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
       const id = s.row.site.id;
       if (m.type === 'mg-captcha') {
         if ((m.attempt || 1) > MAX_ATTEMPTS) { finish(id, false, `CAPTCHA not accepted after ${MAX_ATTEMPTS} tries${m.note ? ' — ' + m.note : ''}`, true); return; }
-        patch(id, { status: 'captcha', image: typeof m.image === 'string' && m.image.startsWith('data:image/png;base64,') ? m.image : null, attempt: m.attempt || 1, note: m.note || null, since: Date.now() });
+        patch(id, { status: 'captcha', image: typeof m.image === 'string' && m.image.startsWith('data:image/png;base64,') ? m.image : null, attempt: m.attempt || 1, note: m.note || null, diag: typeof m.diag === 'string' ? m.diag.slice(0, 300) : undefined, since: Date.now() });
       } else if (m.type === 'mg-bill-status') {
         if (m.status === 'closed') finish(id, false, 'Bill tab was closed', false);
         else if (m.status === 'badref') finish(id, false, m.text || 'DISCO: invalid reference number or customer ID', true);
@@ -196,6 +196,7 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
         : s.status === 'captcha' && s.image === null ? <button type="button" className="photo-btn" onClick={() => post('desk-show', { site: s.row.site.site_code })}><ExternalLink size={13} /> Picture not copied — type it in the bill tab</button>
         : <span>{s.status === 'captcha' ? 'Loading new picture…' : label[s.status]}</span>}</div>
       {s.note && s.status === 'captcha' && <div className="dk-c-note">{s.note}</div>}
+      {s.diag && s.status === 'captcha' && <div style={{ fontSize: 10.5, opacity: .75, wordBreak: 'break-all' }}>{s.diag}</div>}
       <div className="dk-c-row">
         <input ref={el => { inputs.current[id] = el; }} className="dk-in" value={codes[id] || ''} disabled={s.status !== 'captcha' || !s.image} onChange={e => setCodes(c => ({ ...c, [id]: e.target.value }))} onKeyDown={e => onKey(e, s)} placeholder={s.status === 'captcha' ? 'Code + Enter' : ''} autoComplete="off" autoCapitalize="off" spellCheck={false} aria-label={'CAPTCHA for site ' + s.row.site.site_code} />
         <button type="button" className="icon-btn" title="Open original bill tab to view CAPTCHA" disabled={s.status !== 'captcha'} onClick={() => post('desk-show', { site: s.row.site.site_code })}><ExternalLink size={14} /></button>
