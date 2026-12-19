@@ -53,7 +53,7 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
   queueRef.current = queue; failedRef.current = failed; gridRef.current = grid; processRef.current = process;
   const put = (next: Slot[]) => { slotsRef.current = next; setSlots(next); };
   const patch = (id: string, p: Partial<Slot>) => put(slotsRef.current.map(s => s.row.site.id === id ? { ...s, ...p } : s));
-  const ready = newer(ext, '1.1.1'), isolated = newer(ext, '1.2.1');
+  const ready = newer(ext, '1.1.1'), isolated = newer(ext, '1.2.2');
   const ahead = isolated ? 6 : 3, aheadRef = useRef(ahead), isolatedRef = useRef(isolated);
   aheadRef.current = ahead; isolatedRef.current = isolated;
 
