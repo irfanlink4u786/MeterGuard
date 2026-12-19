@@ -64,7 +64,16 @@
     return img || null;
   }
   async function imageData(img) {
-    if (!img.complete || !img.naturalWidth) await new Promise(r => { img.addEventListener('load', r, { once: true }); img.addEventListener('error', r, { once: true }); setTimeout(r, 5000); });
+    // Only forward fully loaded CAPTCHA images. Keep human verification intact.
+    if (!img.complete || !img.naturalWidth || !img.naturalHeight) {
+      await new Promise(resolve => {
+        let timer;
+        const done = () => { clearTimeout(timer); img.removeEventListener('load', done); img.removeEventListener('error', done); resolve(); };
+        img.addEventListener('load', done); img.addEventListener('error', done);
+        timer = setTimeout(done, 6000);
+      });
+    }
+    if (!img.complete || img.naturalWidth < 20 || img.naturalHeight < 10) return null;
     try {
       const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
       c.getContext('2d').drawImage(img, 0, 0); return c.toDataURL('image/png');
@@ -77,28 +86,32 @@
     const attempt = Number(sessionStorage.getItem(key) || 0) + (fresh ? 0 : 1);
     sessionStorage.setItem(key, String(attempt));
     const errText = (text().match(/[^\n]*(INVALID|INCORRECT|WRONG|NOT FOUND|NO RECORD)[^\n]*/) || [])[0];
+    let generation = 0;
     const send = async () => {
+      const mine = ++generation;
       const img = findCaptchaImage(cap);
       const image = img ? await imageData(img) : null;
-      chrome.runtime.sendMessage({ type: 'mg-captcha', image, attempt, note: attempt > 1 && errText ? errText.trim().slice(0, 140) : null }).catch(() => {});
+      if (mine !== generation) return;
+      chrome.runtime.sendMessage({ type: 'mg-captcha', image, attempt,
+        note: image ? (attempt > 1 && errText ? errText.trim().slice(0, 140) : null)
+          : 'CAPTCHA image unavailable. Open this bill tab to verify the image, or refresh it.' }).catch(() => {});
     };
     chrome.runtime.onMessage.addListener(m => {
       if (m.type === 'mg-solve' && m.code) { cap.value = String(m.code).trim(); cap.dispatchEvent(new Event('input', { bubbles: true })); banner('code received — opening the bill…'); submit(); }
       if (m.type === 'mg-new-captcha') {
         const img = findCaptchaImage(cap), btn = document.getElementById('refreshCaptcha');
-        if (btn && img) { btn.click(); setTimeout(send, 300); }
-        else if (img && /^https?:/.test(img.src)) { const u = new URL(img.src); u.searchParams.set('mgr', String(Date.now())); img.src = u.href; setTimeout(send, 300); }
+        ++generation;
+        if (btn && img) { btn.click(); setTimeout(send, 500); }
+        else if (img && /^https?:/.test(img.src)) { const u = new URL(img.src); u.searchParams.set('mgr', String(Date.now())); img.src = u.href; setTimeout(send, 500); }
         else { sessionStorage.setItem('mg-desk-fresh', '1'); location.reload(); }
       }
     });
-    // First picture of an isolated tab: fetch a fresh one after the tab's own session cookie is set,
-    // so the picture and the submitted code belong to the same DISCO session.
     if (job.isolated && attempt === 1) {
       await new Promise(r => setTimeout(r, 600));
       const img = findCaptchaImage(cap), btn = document.getElementById('refreshCaptcha');
       if (btn && img) btn.click();
       else if (img && /^https?:/.test(img.src)) { const u = new URL(img.src); u.searchParams.set('mgr', String(Date.now())); img.src = u.href; }
-      await new Promise(r => setTimeout(r, 250));
+      await new Promise(r => setTimeout(r, 500));
     }
     await send();
   }
