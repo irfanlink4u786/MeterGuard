@@ -250,16 +250,6 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
       <b>{g.grid}</b><small>{g.ss.length} sites · {g.atRisk} at risk</small><small><b style={{ fontSize: 13, color: '#a32d2d' }}>{n0(g.fx)}</b> kWh forecast above HQ</small><small>{g.never} never visited · {g.act} need action</small></button>)}</div>
 
     {G && <>
-      <div className="ga-plan">
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', alignItems: 'baseline' }}>
-          <h2>Grid {G.grid} · what to fix early, before the bill is read</h2>
-          <span style={{ fontSize: 13, color: '#9a5b00', fontWeight: 700 }}>Forecast this month: {n0(S.reduce((t, x) => t + (x.forecast != null && x.hq ? x.forecast : 0), 0))} kWh vs HQ {n0(S.reduce((t, x) => t + (x.forecast != null && x.hq ? x.hq : 0), 0))} · {n0(G.fx)} kWh above (PKR {pkr(G.fx * RATE)})</span>
-        </div>
-        {!plan.length ? <p style={{ margin: 0 }}>Nothing urgent in this grid.</p> :
-          <ol>{plan.map((p, i) => <li key={i}><span className="no" style={{ background: p.tone }}>{i + 1}</span><div><b>{p.title}</b><p>{p.detail}</p></div>
-            <div className="imp">{p.kwh ? <><b style={{ color: p.tone }}>~{n0(p.kwh)} kWh</b>per month · PKR {pkr(p.kwh * RATE)}</> : <b style={{ fontSize: 13 }}>&nbsp;</b>}<div>Owner: {p.who}</div></div></li>)}</ol>}
-      </div>
-
       <div className="ga-tabs">
         <button type="button" className={tab === 'hist' ? 'on' : ''} onClick={() => setTab('hist')}>1 · Historical<small>{mLabel(months[0])} – {mLabel(months[months.length - 1])} bills vs HQ</small></button>
         <button type="button" className={tab === 'now' ? 'on' : ''} onClick={() => setTab('now')}>2 · Current month<small>{mLabel(curKey)} · fix before the DISCO reading</small></button>
@@ -329,6 +319,16 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
       </>}
 
       {tab === 'now' && <>
+        <div className="ga-plan">
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', alignItems: 'baseline' }}>
+            <h2>Grid {G.grid} · what to fix early, before the bill is read</h2>
+            <span style={{ fontSize: 13, color: '#9a5b00', fontWeight: 700 }}>Forecast this month: {n0(S.reduce((t, x) => t + (x.forecast != null && x.hq ? x.forecast : 0), 0))} kWh vs HQ {n0(S.reduce((t, x) => t + (x.forecast != null && x.hq ? x.hq : 0), 0))} · {n0(G.fx)} kWh above (PKR {pkr(G.fx * RATE)})</span>
+          </div>
+          {!plan.length ? <p style={{ margin: 0 }}>Nothing urgent in this grid.</p> :
+            <ol>{plan.map((p, i) => <li key={i}><span className="no" style={{ background: p.tone }}>{i + 1}</span><div><b>{p.title}</b><p>{p.detail}</p></div>
+              <div className="imp">{p.kwh ? <><b style={{ color: p.tone }}>~{n0(p.kwh)} kWh</b>per month · PKR {pkr(p.kwh * RATE)}</> : <b style={{ fontSize: 13 }}>&nbsp;</b>}<div>Owner: {p.who}</div></div></li>)}</ol>}
+        </div>
+
         <div className="ga-kpis">
           {kpi('FORECAST ABOVE HQ', n0(G.fx) + ' kWh', `PKR ${pkr(G.fx * RATE)} if nothing is fixed`, ['#fdecec', '#a32d2d'])}
           {kpi('SITES AT RISK', n0(fixEarly.length), 'forecast >10% above HQ', ['#fdf1e3', '#9a5b00'])}
