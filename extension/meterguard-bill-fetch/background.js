@@ -6,6 +6,48 @@ const PITC = { FESCO: 'fescobill', MEPCO: 'mepcobill', GEPCO: 'gepcobill', IESCO
 async function getJobs() { return (await chrome.storage.session.get('jobs')).jobs || {}; }
 async function setJob(tabId, job) { const jobs = await getJobs(); if (job) jobs[tabId] = job; else delete jobs[tabId]; await chrome.storage.session.set({ jobs }); }
 
+// ── Separate DISCO session per bill tab (CAPTCHA Desk) ─────────────────────────────────────────────
+// A DISCO website keeps one CAPTCHA per browser session, so two bill pages open at once cancel each other.
+// Each desk tab therefore gets its own cookie jar, exactly as if every bill were opened in a different browser:
+// the tab's requests to the DISCO carry only that tab's cookies (a session rule per tab), and cookies the DISCO
+// sets for that tab are kept for it alone. Every CAPTCHA is still read and typed by the operator.
+const DISCO_HOSTS = ['bill.pitc.com.pk', 'bill.lesco.gov.pk'];
+const DISCO_URLS = ['https://bill.pitc.com.pk/*', 'https://bill.lesco.gov.pk/*', 'https://bill.lesco.gov.pk:36269/*', 'https://bill.lesco.gov.pk:36260/*'];
+async function getJars() { return (await chrome.storage.session.get('jars')).jars || {}; }
+let jarChain = Promise.resolve();
+const jarTask = fn => (jarChain = jarChain.then(fn).catch(() => {}));
+async function applyJar(tabId, jar) {
+  const value = Object.entries(jar || {}).map(([k, v]) => k + '=' + v).join('; ');
+  await chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: [tabId],
+    addRules: [{ id: tabId, priority: 1, condition: { tabIds: [tabId], requestDomains: DISCO_HOSTS },
+      action: { type: 'modifyHeaders', requestHeaders: [value ? { header: 'cookie', operation: 'set', value } : { header: 'cookie', operation: 'remove' }] } }]
+  });
+}
+function isolateTab(tabId, jar = {}) {
+  return jarTask(async () => { const jars = await getJars(); jars[tabId] = jar; await chrome.storage.session.set({ jars }); await applyJar(tabId, jar); });
+}
+function releaseTab(tabId) {
+  return jarTask(async () => { const jars = await getJars(); if (!(tabId in jars)) return; delete jars[tabId]; await chrome.storage.session.set({ jars }); await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [tabId] }); });
+}
+chrome.webRequest.onHeadersReceived.addListener(d => {
+  if (d.tabId < 0) return;
+  const sets = (d.responseHeaders || []).filter(h => h.name.toLowerCase() === 'set-cookie').map(h => h.value || '');
+  if (!sets.length) return;
+  jarTask(async () => {
+    const jars = await getJars(); if (!(d.tabId in jars)) return;
+    const jar = jars[d.tabId];
+    for (const line of sets.flatMap(v => v.split('\n'))) {
+      const first = line.split(';')[0], i = first.indexOf('=');
+      if (i < 1) continue;
+      const name = first.slice(0, i).trim(), value = first.slice(i + 1).trim();
+      const expired = /expires=([^;]+)/i.test(line) && Date.parse(line.match(/expires=([^;]+)/i)[1]) < Date.now();
+      if (!value || expired || /max-age=0/i.test(line)) delete jar[name]; else jar[name] = value;
+    }
+    await chrome.storage.session.set({ jars }); await applyJar(d.tabId, jar);
+  });
+}, { urls: DISCO_URLS }, ['responseHeaders', 'extraHeaders']);
+
 async function toApp(job, msg) {
   try { await chrome.tabs.sendMessage(job.appTab, { ...msg, site: job.site }); } catch (e) { /* MeterGuard tab closed */ }
 }
@@ -16,9 +58,17 @@ async function openJob(job) {
   if (disco === 'LESCO' && job.lescoMenu !== false) url = chrome.runtime.getURL('lesco.html') + '#' + encodeURIComponent(JSON.stringify(job));
   else if (PITC[disco]) url = 'https://bill.pitc.com.pk/' + PITC[disco];
   else return toApp(job, { type: 'mg-bill-error', error: 'No web bill page known for ' + (job.disco || 'this DISCO') });
-  // CAPTCHA Desk: the bill page loads in a background tab; its CAPTCHA is shown and typed in MeterGuard.
-  const tab = await chrome.tabs.create({ url, active: !job.desk });
-  await setJob(tab.id, job);
+  // CAPTCHA Desk: the bill page loads in a background tab with its own DISCO session; its CAPTCHA is shown and typed in MeterGuard.
+  let tab;
+  if (job.desk) {
+    tab = await chrome.tabs.create({ url: 'about:blank', active: false });
+    await setJob(tab.id, { ...job, isolated: true });
+    await isolateTab(tab.id);
+    await chrome.tabs.update(tab.id, { url });
+  } else {
+    tab = await chrome.tabs.create({ url, active: true });
+    await setJob(tab.id, job);
+  }
   toApp(job, { type: 'mg-bill-status', status: 'opened', text: job.desk ? 'Bill page loading…' : 'Bill page opened — type the CAPTCHA there.' });
 }
 
@@ -74,6 +124,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 });
 
 chrome.tabs.onRemoved.addListener(async tabId => {
+  releaseTab(tabId);
   const jobs = await getJobs(), job = jobs[tabId];
   if (job) { await setJob(tabId, null); if (!job.silent) toApp(job, { type: 'mg-bill-status', status: 'closed', text: 'Bill tab closed before the bill was saved.' }); }
 });
@@ -82,7 +133,10 @@ chrome.tabs.onRemoved.addListener(async tabId => {
 chrome.tabs.onCreated.addListener(async tab => {
   if (tab.openerTabId == null) return;
   const jobs = await getJobs(), job = jobs[tab.openerTabId];
-  if (job) { await setJob(tab.id, job); await setJob(tab.openerTabId, null); }
+  if (job) {
+    if (job.isolated) { const jars = await getJars(); await isolateTab(tab.id, { ...(jars[tab.openerTabId] || {}) }); }
+    await setJob(tab.id, job); await setJob(tab.openerTabId, null);
+  }
 });
 
 // Toolbar button: saves the bill on the current tab, however it was opened.

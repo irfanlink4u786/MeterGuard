@@ -90,6 +90,15 @@
         else { sessionStorage.setItem('mg-desk-fresh', '1'); location.reload(); }
       }
     });
+    // First picture of an isolated tab: fetch a fresh one after the tab's own session cookie is set,
+    // so the picture and the submitted code belong to the same DISCO session.
+    if (job.isolated && attempt === 1) {
+      await new Promise(r => setTimeout(r, 600));
+      const img = findCaptchaImage(cap), btn = document.getElementById('refreshCaptcha');
+      if (btn && img) btn.click();
+      else if (img && /^https?:/.test(img.src)) { const u = new URL(img.src); u.searchParams.set('mgr', String(Date.now())); img.src = u.href; }
+      await new Promise(r => setTimeout(r, 250));
+    }
     await send();
   }
   const submitNear = cap => () => {

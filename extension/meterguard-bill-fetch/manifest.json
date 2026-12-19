@@ -1,13 +1,15 @@
 {
   "manifest_version": 3,
   "name": "MeterGuard Bill Fetch",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Opens each site's DISCO web bill with its reference number filled in, and sends the bill to MeterGuard as a PDF once it is shown. The CAPTCHA is always typed by you.",
   "permissions": [
     "debugger",
     "tabs",
     "storage",
-    "activeTab"
+    "activeTab",
+    "declarativeNetRequestWithHostAccess",
+    "webRequest"
   ],
   "host_permissions": [
     "https://bill.pitc.com.pk/*",
