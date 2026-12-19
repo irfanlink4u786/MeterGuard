@@ -211,6 +211,12 @@
       go.click();
       return;
     }
+    // The DISCO does not know this reference / customer ID: retyping the code cannot help.
+    if (/INVALID REFERENCE|INVALID CUSTOMER|REFERENCE NUMBER OR CUSTOMER ID|NO RECORD FOUND|RECORD NOT FOUND/i.test(text())) {
+      banner('the DISCO says this reference number / customer ID is invalid. Correct it in MeterGuard.', 'warn');
+      status('badref', 'DISCO: invalid reference number or customer ID — correct it under Missing Reference / account.');
+      return;
+    }
     if (/INVALID|NOT FOUND|NO RECORD|WRONG/.test(text())) {
       banner('the DISCO page reports an error. Go back and retype the code, or close this tab to skip.', 'warn');
       status('retry', 'The DISCO page reports an error (wrong code or account not found).');

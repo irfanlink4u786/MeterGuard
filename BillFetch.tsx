@@ -296,6 +296,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
         setRow(r.site.id, { status: 'captcha', text: 'Type the CAPTCHA in the pop-up' });
       } else if (m.type === 'mg-bill-status') {
         if (m.status === 'closed') { setRow(r.site.id, { status: 'skipped', text: 'Bill tab closed — not fetched.' }); quickEnd(false); }
+        else if (m.status === 'badref') { setRow(r.site.id, { status: 'error', text: m.text || 'DISCO: invalid reference number or customer ID' }); quickEnd(true); }
         else if (m.status === 'accepted') { setQuick({ ...q, status: 'saving', since: Date.now() }); setRow(r.site.id, { status: 'reading', text: 'Code accepted — saving the bill…' }); }
       } else if (m.type === 'mg-bill-error') { setRow(r.site.id, { status: 'error', text: m.error || 'Could not save the bill' }); quickEnd(true); }
       else if (m.type === 'mg-bill') {

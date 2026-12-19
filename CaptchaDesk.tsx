@@ -107,6 +107,7 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
         patch(id, { status: 'captcha', image: typeof m.image === 'string' && m.image.startsWith('data:image/png;base64,') ? m.image : null, attempt: m.attempt || 1, note: m.note || null, since: Date.now() });
       } else if (m.type === 'mg-bill-status') {
         if (m.status === 'closed') finish(id, false, 'Bill tab was closed', false);
+        else if (m.status === 'badref') finish(id, false, m.text || 'DISCO: invalid reference number or customer ID', true);
         else if (m.status === 'retry') patch(id, { note: m.text });
         else if (m.status === 'accepted') { patch(id, { status: 'saving', since: Date.now() }); void fill(); }
       } else if (m.type === 'mg-bill-error') finish(id, false, m.error || 'Could not save the bill', true);
