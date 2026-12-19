@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import AllVisits from './AllVisits';
+import ForecastActual from './ForecastActual';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { dayIn, monthBefore, nextOnDay, useReadingDays, type ReadingDay } from './readingDates';
 
@@ -182,7 +183,7 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
   const [query, setQuery] = useState('');
   const [shown, setShown] = useState(40);
   const [open, setOpen] = useState<string | null>(null);
-  const [view, setView] = useState<'recon' | 'visits'>('recon');
+  const [view, setView] = useState<'recon' | 'visits' | 'forecast'>('recon');
   const readingDay = useReadingDays(client, regionName, cycles);
 
   const rows = useMemo(() => {
@@ -293,9 +294,11 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
     </div>
     <div className="recon-chips" style={{ marginBottom: 10 }}>
       <button type="button" className={view === 'recon' ? 'on' : ''} onClick={() => setView('recon')}>Bill reconciliation</button>
+      <button type="button" className={view === 'forecast' ? 'on' : ''} onClick={() => setView('forecast')}>Forecast vs actual bill</button>
       <button type="button" className={view === 'visits' ? 'on' : ''} onClick={() => setView('visits')}>All visits <b>{n0(readings.filter(v => !String(v.id).startsWith('bill-') && scopedIds.has(String(v.site_id))).length)}</b></button>
     </div>
-    {view === 'visits' ? <AllVisits rows={scoped} readings={readings} cycles={cycles} regionName={regionName} onEvidence={id => setOpen(id)} /> : <>
+    {view === 'visits' ? <AllVisits rows={scoped} readings={readings} cycles={cycles} regionName={regionName} onEvidence={id => setOpen(id)} />
+    : view === 'forecast' ? <ForecastActual rows={scoped} readings={readings} cycles={cycles} regionName={regionName} onEvidence={id => setOpen(id)} /> : <>
     <div className="recon-kpis">{kpis.map(x => <div key={x.label} style={{ background: x.c[0], borderColor: x.c[2] }}><span style={{ color: x.c[1] }}>{x.label}</span><b>{x.value}</b><small>{x.sub}</small></div>)}</div>
     <div className="recon-chips">{FILTERS.map(f => { const on = f.key === filter; return <button type="button" key={f.key} onClick={() => setFilter(f.key)} className={on ? 'on' : ''}><i style={{ background: TONE[f.tone].head }} />{f.label} <b>{n0(scoped.filter(f.test).length)}</b></button>; })}</div>
 
