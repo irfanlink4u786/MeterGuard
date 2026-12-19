@@ -4,7 +4,11 @@
 const PITC = { FESCO: 'fescobill', MEPCO: 'mepcobill', GEPCO: 'gepcobill', IESCO: 'iescobill', PESCO: 'pescobill', HESCO: 'hescobill', SEPCO: 'sepcobill', QESCO: 'qescobill', TESCO: 'tescobill', LESCO: 'lescobill' };
 
 async function getJobs() { return (await chrome.storage.session.get('jobs')).jobs || {}; }
-async function setJob(tabId, job) { const jobs = await getJobs(); if (job) jobs[tabId] = job; else delete jobs[tabId]; await chrome.storage.session.set({ jobs }); }
+// Several bill tabs open at once: every change to the tab→site list is made one at a time, otherwise two tabs
+// updating it together overwrite each other (a tab then loses its own-session mark or stays "priming").
+let jobChain = Promise.resolve();
+function updateJobs(fn) { const p = jobChain.then(async () => { const jobs = await getJobs(); fn(jobs); await chrome.storage.session.set({ jobs }); }); jobChain = p.catch(() => {}); return p; }
+function setJob(tabId, job) { return updateJobs(jobs => { if (job) jobs[tabId] = job; else delete jobs[tabId]; }); }
 
 // ── Separate DISCO session per bill tab (CAPTCHA Desk) ─────────────────────────────────────────────
 // A DISCO website keeps one CAPTCHA per browser session, so two bill pages open at once cancel each other.
@@ -126,7 +130,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       if (msg.type === 'mg-desk-solve') await chrome.tabs.sendMessage(tabId, { type: 'mg-solve', code: msg.code }).catch(() => {});
       if (msg.type === 'mg-desk-reload') await chrome.tabs.sendMessage(tabId, { type: 'mg-new-captcha' }).catch(() => chrome.tabs.reload(tabId));
       if (msg.type === 'mg-desk-show') await chrome.tabs.update(tabId, { active: true }).catch(() => {});
-      if (msg.type === 'mg-desk-close') { all[id].silent = true; await chrome.storage.session.set({ jobs: all }); await chrome.tabs.remove(tabId).catch(() => {}); }
+      if (msg.type === 'mg-desk-close') { await updateJobs(jobs => { if (jobs[id]) jobs[id].silent = true; }); await chrome.tabs.remove(tabId).catch(() => {}); }
       reply({ ok: true }); return;
     }
     if (msg.type === 'mg-save-manual') {
