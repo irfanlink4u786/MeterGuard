@@ -33,6 +33,28 @@
   const job = reply && reply.job;
   if (!job) { manualOnly(); return; }
   if (job.priming) return; // the add-on is only collecting this tab's own DISCO session cookie
+  // LESCO must receive the reference POST from its own page, preserving the session that issued its CAPTCHA.
+  if (job.lescoPost && /bill\.lesco\.gov\.pk/.test(location.host) && !sessionStorage.getItem('mg-posted:' + job.site)) {
+    const batch = document.querySelector('[name=txtBatchNo]'), cust = document.querySelector('[name=txtCustID]');
+    if (batch || cust) {
+      sessionStorage.setItem('mg-posted:' + job.site, '1');
+      const ref = job.ref || '';
+      if (job.consumer && cust) {
+        cust.value = job.consumer;
+        const b = cust.form && cust.form.querySelector('[name=btnViewMenu]');
+        if (b) b.click(); else if (cust.form) cust.form.submit();
+      } else if (batch && batch.form) {
+        const f = batch.form, el = n => f.querySelector('[name=' + n + ']');
+        batch.value = ref.slice(0, 2);
+        if (el('txtSubDiv')) el('txtSubDiv').value = ref.slice(2, 7);
+        if (el('txtRefNo')) el('txtRefNo').value = ref.slice(7);
+        if (el('cmbRU')) el('cmbRU').value = (job.ru || 'U').toUpperCase() === 'R' ? 'R' : 'U';
+        const b = f.querySelector('[name=btnViewMenu]');
+        if (b) b.click(); else f.submit();
+      }
+      return;
+    }
+  }
 
   const visible = el => !!el && el.offsetParent !== null && !el.disabled;
   const status = (s, text) => chrome.runtime.sendMessage({ type: 'mg-page-status', status: s, text }).catch(() => {});
@@ -56,7 +78,7 @@
   // The code is always typed by a person; this only carries the picture and the typed code between the two tabs.
   function findCaptchaImage(cap) {
     const shown = [...document.images].filter(i => i.offsetParent !== null && i.width > 20 && i.height > 10);
-    let img = shown.find(i => /captcha/i.test(i.src + ' ' + i.id + ' ' + i.alt + ' ' + i.className));
+    let img = shown.find(i => /captcha|codeimage/i.test(i.src + ' ' + i.id + ' ' + i.alt + ' ' + i.className));
     if (!img && cap) {
       const r = cap.getBoundingClientRect();
       img = shown.map(i => { const q = i.getBoundingClientRect(); return { i, d: Math.hypot(q.left - r.left, q.top - r.top) }; }).sort((a, b) => a.d - b.d)[0]?.i;
