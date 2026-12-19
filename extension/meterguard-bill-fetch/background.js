@@ -80,7 +80,13 @@ async function openJob(job) {
   else return toApp(job, { type: 'mg-bill-error', error: 'No web bill page known for ' + (job.disco || 'this DISCO') });
   // CAPTCHA Desk: the bill page loads in a background tab with its own DISCO session; its CAPTCHA is shown and typed in MeterGuard.
   let tab;
-  if (job.desk) {
+  // Separate sessions per tab did not work with LESCO (one valid CAPTCHA per browser), so desk tabs use the
+  // normal browser session and MeterGuard shows one CAPTCHA per DISCO website at a time. Only a job that
+  // explicitly asks for isolation (none at present) gets its own session.
+  if (job.desk && !job.isolate) {
+    tab = await chrome.tabs.create({ url, active: false });
+    await setJob(tab.id, job);
+  } else if (job.desk) {
     tab = await chrome.tabs.create({ url: 'about:blank', active: false });
     await setJob(tab.id, { ...job, isolated: true });
     await isolateTab(tab.id);

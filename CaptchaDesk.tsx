@@ -14,9 +14,8 @@ type Slot = { row: DeskRow; status: SlotStatus; image?: string | null; attempt?:
 type Outcome = { saved: boolean; text: string };
 
 const MAX_ATTEMPTS = 4, LOAD_LIMIT = 75e3, SOLVE_LIMIT = 75e3;
-// Each DISCO website keeps ONE valid CAPTCHA per browser session. Add-on 1.2.0+ gives every bill tab its own
-// session, so up to 6 CAPTCHAs are shown at once. With an older add-on only one site per website (LESCO / PITC)
-// is at the CAPTCHA stage at a time and the next loads when the previous bill is on screen.
+// Each DISCO website keeps ONE valid CAPTCHA per browser: only one site per website (LESCO / PITC) is at the
+// CAPTCHA stage at a time, and the next CAPTCHA loads as soon as the previous bill is on screen.
 const website = (r: DeskRow) => r.disco === 'LESCO' ? 'LESCO' : 'PITC';
 const atCaptchaStage = (s: Slot) => s.status === 'loading' || s.status === 'captcha' || s.status === 'solving';
 const b64File = (b64: string, name: string) => { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new File([u], name, { type: 'application/pdf' }); };
@@ -53,7 +52,7 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
   queueRef.current = queue; failedRef.current = failed; gridRef.current = grid; processRef.current = process;
   const put = (next: Slot[]) => { slotsRef.current = next; setSlots(next); };
   const patch = (id: string, p: Partial<Slot>) => put(slotsRef.current.map(s => s.row.site.id === id ? { ...s, ...p } : s));
-  const ready = newer(ext, '1.1.1'), isolated = newer(ext, '1.2.2');
+  const ready = newer(ext, '1.1.1'), isolated = false; // one CAPTCHA per DISCO website: LESCO keeps one valid CAPTCHA per browser
   const ahead = isolated ? 6 : 3, aheadRef = useRef(ahead), isolatedRef = useRef(isolated);
   aheadRef.current = ahead; isolatedRef.current = isolated;
 
@@ -221,12 +220,10 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
 @media(max-width:900px){.mg-desk .dk-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}`;
 
   const recentBox = recent.length > 0 && <div className="dk-recent">{recent.map((r, i) => <span key={i} className={r.ok ? 'ok' : 'bad'} title={r.text}>{r.ok ? '✓' : '✗'} {r.code}{r.ok ? '' : ' — ' + r.text.slice(0, 50)}</span>)}</div>;
-  const updateNote = !isolated && <div className="mg-bill-note warn">To see several CAPTCHAs at once, update the MeterGuard Bill Fetch add-on to <b>1.2.2</b>{ext ? <> (installed: {ext})</> : ''}: <a href="/meterguard-bill-fetch.zip" download>download it</a>, unzip over the old folder, press reload ↻ on the add-on in <code>edge://extensions</code> and reload this page. Until then one CAPTCHA per DISCO website is shown at a time.</div>;
 
   if (inline) return <div className="mg-desk">
     <style>{css}</style>
     {!ready ? <div className="mg-bill-note warn">Update the MeterGuard Bill Fetch add-on (<a href="/meterguard-bill-fetch.zip" download>download</a>) to see the CAPTCHAs here.</div> : <>
-      {updateNote}
       <div className="dk-bar">
         {active ? <button type="button" className="photo-btn" onClick={pause}><Pause size={14} /> Pause CAPTCHAs</button>
           : <button type="button" className="photo-btn" disabled={!pending.length} onClick={start}><Play size={14} /> Show CAPTCHAs</button>}
@@ -242,7 +239,6 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
   return <div className="mg-desk">
     <style>{css}</style>
     {!ready && <div className="mg-bill-note warn">The CAPTCHA Desk needs MeterGuard Bill Fetch add-on <b>1.1.1</b> or later{ext ? <> (installed: {ext})</> : ''}. <a href="/meterguard-bill-fetch.zip" download>Download the new add-on</a>, unzip it over the old folder, then press the reload ↻ button on the add-on in <code>edge://extensions</code> and reload this page.</div>}
-    {ready && updateNote}
     <div className="dk-top">
       {active ? <button type="button" className="primary" onClick={pause}><Pause size={16} /> Pause</button>
         : <button type="button" className="primary" disabled={!ready || !pending.length} onClick={start}><Play size={16} /> Start CAPTCHA Desk</button>}
