@@ -53,9 +53,9 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
   const [sel, setSel] = useState<string | null>(null);
   const [picked, setPicked] = useState(false);
   const [tab, setTab] = useState<'hist' | 'now' | 'found'>('hist');
-  const [span, setSpan] = useState<6 | 12>(12);
+  const [span, setSpan] = useState<6 | 12>(6);
   const [hScope, setHScope] = useState<'grid' | 'all'>('grid');
-  const [hView, setHView] = useState<'month' | 'site'>('month');
+  const [hView, setHView] = useState<'month' | 'site'>('site');
   const [sq, setSq] = useState('');
   const [sFilter, setSFilter] = useState<'all' | 'above' | 'chronic'>('above');
   const [sSort, setSSort] = useState<'excess' | 'months' | 'trend' | 'site'>('excess');
@@ -193,21 +193,22 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
   const recoverOf = (x: SiteRow) => x.res && ['theft', 'disco', 'high'].includes(x.res.kind) && x.res.nextBill != null && x.res.hqMonth ? Math.max(0, x.res.nextBill - x.res.hqMonth) : 0;
 
   // ---------- improvement plan (what to fix early)
+  // Always for the SELECTED grid only (history scope/period filters do not change it).
   const plan = useMemo(() => {
     if (!G) return [];
-    const codes = (xs: SiteRow[]) => xs.slice(0, 8).map(x => x.s.site_code).join(', ') + (xs.length > 8 ? ` +${xs.length - 8}` : '');
     const kw = (xs: SiteRow[], f: (x: SiteRow) => number) => xs.reduce((t, x) => t + f(x), 0);
-    const p: { n: number; title: string; detail: string; kwh: number; tone: string; who: string }[] = [];
-    const theft = rc('theft'); if (theft.length) p.push({ n: theft.length, title: `Remove CP theft at ${theft.length} site${theft.length > 1 ? 's' : ''}`, detail: `Theft marked on the last visit: ${codes(theft)}. Remove the connection with the security supervisor, photograph before/after and re-read in 7 days.`, kwh: kw(theft, recoverOf), tone: '#a32d2d', who: 'CO + security supervisor' });
+    const p: { label: string; sites: SiteRow[]; action: string; kwh: number; tone: string; bg: string; who: string; note?: string }[] = [];
+    const theft = rc('theft'); if (theft.length) p.push({ label: 'REMOVE CP THEFT', sites: theft, action: 'Remove the illegal connection with the security supervisor, photograph before/after, re-read in 7 days.', kwh: kw(theft, recoverOf), tone: '#a32d2d', bg: '#fdecec', who: 'CO + security supervisor' });
     const before = notYetRead.filter(x => !x.visitsThisMonth);
-    if (before.length) { const first = before.find(x => x.readAt)?.readAt; p.push({ n: before.length, title: `Visit ${before.length} at-risk site${before.length > 1 ? 's' : ''} before their DISCO reading`, detail: `Forecast above HQ and not visited this month${first ? ` — first reading ${dLabel(first)}` : ''}: ${codes(before)}. Check CP wiring, extra load and meter seal before the meter is read.`, kwh: kw(before, x => x.fExcess), tone: '#9a5b00', who: 'CO' }); }
-    const high = rc('high'); if (high.length) p.push({ n: high.length, title: `Find the extra load at ${high.length} above-HQ site${high.length > 1 ? 's' : ''}`, detail: `Usage above HQ with no theft marked: ${codes(high)}. Check ACs, new equipment, tenant load, DG/CP changeover; if no reason, re-visit with security as suspected theft.`, kwh: kw(high, recoverOf), tone: '#9b2459', who: 'CO + MS GTL' });
-    const disco = rc('disco'); if (disco.length) p.push({ n: disco.length, title: `Raise DISCO bill correction for ${disco.length} site${disco.length > 1 ? 's' : ''}`, detail: `Bill higher than the meter advanced: ${codes(disco)}. Submit our visit readings and photos for detection/estimated-unit correction.`, kwh: kw(disco, recoverOf), tone: '#185fa5', who: 'Regional billing' });
-    const chronicNever = chronic.filter(x => !x.visits); if (chronicNever.length) p.push({ n: chronicNever.length, title: `Visit ${chronicNever.length} chronic site${chronicNever.length > 1 ? 's' : ''} never visited`, detail: `Above HQ in ${chronicMin}+ of the last ${span} months and no field visit yet: ${codes(chronicNever)}.`, kwh: kw(chronicNever, x => x.billed != null && x.hq ? Math.max(0, x.billed - x.hq) : 0), tone: '#5b3aa0', who: 'CO' });
-    const need2 = rc('need2'); if (need2.length) p.push({ n: need2.length, title: `Second visit at ${need2.length} site${need2.length > 1 ? 's' : ''}`, detail: `Only one visit, usage cannot be measured: ${codes(need2)}. Re-read 1–7 days later.`, kwh: 0, tone: '#5b3aa0', who: 'CO' });
-    const data = S.filter(x => x.noRef || x.pdfMissing || x.suspect); if (data.length) p.push({ n: data.length, title: `Fix bill data at ${data.length} site${data.length > 1 ? 's' : ''}`, detail: `${S.filter(x => x.noRef).length} without reference no., ${S.filter(x => x.pdfMissing).length} bill PDF missing, ${S.filter(x => x.suspect).length} bill >10× HQ to verify — without data the grid can't be tracked.`, kwh: 0, tone: '#55707a', who: 'Regional support' });
+    if (before.length) { const first = before.find(x => x.readAt)?.readAt; p.push({ label: 'VISIT BEFORE DISCO READING', sites: before, action: 'Forecast above HQ, not visited this month: check CP wiring, extra load and meter seal.', kwh: kw(before, x => x.fExcess), tone: '#9a5b00', bg: '#fdf1e3', who: 'CO', note: first ? `first reading ${dLabel(first)}` : undefined }); }
+    const high = rc('high'); if (high.length) p.push({ label: 'FIND THE EXTRA LOAD', sites: high, action: 'Above HQ, no theft marked: check ACs, new equipment, tenant load, DG/CP changeover.', kwh: kw(high, recoverOf), tone: '#9b2459', bg: '#fdeef3', who: 'CO + MS GTL' });
+    const disco = rc('disco'); if (disco.length) p.push({ label: 'DISCO BILL CORRECTION', sites: disco, action: 'Bill higher than the meter advanced: submit visit readings and photos to the DISCO.', kwh: kw(disco, recoverOf), tone: '#185fa5', bg: '#e8f3fd', who: 'Regional billing' });
+    const chronicGrid = S.filter(x => x.aboveMonths >= chronicMin && !x.visits);
+    if (chronicGrid.length) p.push({ label: 'CHRONIC · NEVER VISITED', sites: chronicGrid, action: `Above HQ in ${chronicMin}+ of the last ${span} months and never visited: first visit with all 3 registers.`, kwh: kw(chronicGrid, x => x.billed != null && x.hq && !x.suspect ? Math.max(0, x.billed - x.hq) : 0), tone: '#5b3aa0', bg: '#f3ecfb', who: 'CO' });
+    const need2 = rc('need2'); if (need2.length) p.push({ label: 'SECOND VISIT NEEDED', sites: need2, action: 'Only one visit, usage cannot be measured: re-read 1–7 days later.', kwh: 0, tone: '#6b4fb3', bg: '#f1edfb', who: 'CO' });
+    const data = S.filter(x => x.noRef || x.pdfMissing || x.suspect); if (data.length) p.push({ label: 'FIX BILL DATA', sites: data, action: `${S.filter(x => x.noRef).length} no reference no. · ${S.filter(x => x.pdfMissing).length} PDF missing · ${S.filter(x => x.suspect).length} bill >10× HQ to verify.`, kwh: 0, tone: '#55707a', bg: '#eef2f1', who: 'Regional support' });
     return p;
-  }, [G, S, notYetRead, chronic, chronicMin, span]);
+  }, [G, S, notYetRead, chronicMin, span]);
 
   function exportCsv() {
     const esc = (v: unknown) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
@@ -226,7 +227,10 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
     <style>{`.ga{display:grid;gap:14px}.ga h3{margin:0;font-size:14px;color:#0f3d33;letter-spacing:.03em}.ga h2{margin:0;font-size:20px;color:#10231f}
 .ga .ga-grids{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.ga .ga-g{text-align:left;font:inherit;cursor:pointer;background:#fff;border:1px solid #d8e7e2;border-radius:14px;padding:10px 12px;display:grid;gap:2px;position:relative}
 .ga .ga-g.on{border:2px solid #0f3d33;background:#f2faf6}.ga .ga-g b{font-size:17px}.ga .ga-g small{font-size:11.5px;color:#40585a}.ga .ga-g em{position:absolute;top:8px;right:10px;font-style:normal;font-size:10px;font-weight:800;border-radius:10px;padding:2px 7px;color:#fff}
-.ga .ga-plan{background:linear-gradient(135deg,#fff7f2,#fff);border:1px solid #f1c9b4;border-radius:16px;padding:14px 16px;display:grid;gap:10px}.ga .ga-plan ol{margin:0;padding:0;list-style:none;display:grid;gap:8px}.ga .ga-plan li{display:grid;grid-template-columns:34px 1fr 150px;gap:12px;align-items:start;background:#fff;border:1px solid #eee3dc;border-radius:12px;padding:10px 12px}
+.ga .ga-plan{background:linear-gradient(135deg,#fff7f2,#fff);border:1px solid #f1c9b4;border-radius:16px;padding:14px 16px;display:grid;gap:10px}.ga .ga-pk{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}.ga .pk{border-radius:14px;border-left:6px solid;padding:11px 13px;display:grid;gap:6px;align-content:start}.ga .pk-h{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:800;letter-spacing:.05em}.ga .pk-h .no{width:22px;height:22px;font-size:12px}
+.ga .pk-v{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}.ga .pk-v b{font-size:28px;color:#10231f;line-height:1}.ga .pk-v small{font-size:12px;color:#40585a}.ga .pk-v em{font-style:normal;font-size:12.5px;font-weight:800;margin-left:auto}.ga .pk p{margin:0;font-size:12px;color:#33504a;line-height:1.4}
+.ga .pk-s{display:flex;flex-wrap:wrap;gap:4px}.ga .pk-s i{font-style:normal;font-size:11px;font-weight:700;background:#fff;border:1px solid #e3e3e3;border-radius:8px;padding:1px 6px}.ga .pk-s i.more{background:none;border:0;color:#55707a}.ga .pk-o{font-size:11.5px;color:#55707a}
+.ga .ga-plan ol{margin:0;padding:0;list-style:none;display:grid;gap:8px}.ga .ga-plan li{display:grid;grid-template-columns:34px 1fr 150px;gap:12px;align-items:start;background:#fff;border:1px solid #eee3dc;border-radius:12px;padding:10px 12px}
 .ga .ga-plan .no{width:30px;height:30px;border-radius:50%;color:#fff;display:grid;place-items:center;font-weight:800}.ga .ga-plan li b{font-size:14px;color:#10231f}.ga .ga-plan li p{margin:3px 0 0;font-size:12.5px;color:#40585a;line-height:1.45}.ga .ga-plan .imp{text-align:right;font-size:12px;color:#40585a}.ga .ga-plan .imp b{display:block;font-size:16px}
 .ga .ga-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.ga .ga-tabs button{border:2px solid #d8e7e2;background:#fff;border-radius:14px;padding:12px 16px;font:inherit;font-size:16px;font-weight:800;color:#33504a;cursor:pointer;text-align:left}.ga .ga-tabs button small{display:block;font-size:12px;font-weight:600;color:#55707a;margin-top:2px}.ga .ga-tabs button.on{background:#0f3d33;border-color:#0f3d33;color:#fff}.ga .ga-tabs button.on small{color:#cfe7dd}
 .ga .span{display:flex;gap:6px;align-items:center;font-size:12.5px;font-weight:700;color:#33504a}.ga .span button{border:1px solid #d8e7e2;background:#fff;border-radius:16px;padding:4px 12px;cursor:pointer;font:inherit}.ga .span button.on{background:#0f6e56;color:#fff;border-color:#0f6e56}
@@ -324,8 +328,13 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
             <span style={{ fontSize: 13, color: '#9a5b00', fontWeight: 700 }}>Forecast this month: {n0(S.reduce((t, x) => t + (x.forecast != null && x.hq ? x.forecast : 0), 0))} kWh vs HQ {n0(S.reduce((t, x) => t + (x.forecast != null && x.hq ? x.hq : 0), 0))} · {n0(G.fx)} kWh above (PKR {pkr(G.fx * RATE)})</span>
           </div>
           {!plan.length ? <p style={{ margin: 0 }}>Nothing urgent in this grid.</p> :
-            <ol>{plan.map((p, i) => <li key={i}><span className="no" style={{ background: p.tone }}>{i + 1}</span><div><b>{p.title}</b><p>{p.detail}</p></div>
-              <div className="imp">{p.kwh ? <><b style={{ color: p.tone }}>~{n0(p.kwh)} kWh</b>per month · PKR {pkr(p.kwh * RATE)}</> : <b style={{ fontSize: 13 }}>&nbsp;</b>}<div>Owner: {p.who}</div></div></li>)}</ol>}
+            <div className="ga-pk">{plan.map((p, i) => <div key={i} className="pk" style={{ background: p.bg, borderLeftColor: p.tone }}>
+              <div className="pk-h"><span className="no" style={{ background: p.tone }}>{i + 1}</span><span style={{ color: p.tone }}>{p.label}</span></div>
+              <div className="pk-v"><b>{p.sites.length}</b><small>site{p.sites.length > 1 ? 's' : ''}</small>{p.kwh > 0 && <em style={{ color: p.tone }}>~{n0(p.kwh)} kWh/mo · PKR {pkr(p.kwh * RATE)}</em>}</div>
+              <p>{p.action}{p.note ? ` (${p.note})` : ''}</p>
+              <div className="pk-s">{p.sites.slice(0, 10).map(x => <i key={x.s.id}>{x.s.site_code}</i>)}{p.sites.length > 10 && <i className="more">+{p.sites.length - 10}</i>}</div>
+              <div className="pk-o">Owner: <b>{p.who}</b></div>
+            </div>)}</div>}
         </div>
 
         <div className="ga-kpis">
