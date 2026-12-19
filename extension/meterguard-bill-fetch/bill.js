@@ -50,6 +50,53 @@
   const style = document.createElement('style'); style.textContent = '@media print{#mg-fetch-banner{display:none!important}}';
   document.documentElement.appendChild(style);
 
+
+  // CAPTCHA Desk: send the CAPTCHA picture to MeterGuard and wait for the code the operator types there.
+  // The code is always typed by a person; this only carries the picture and the typed code between the two tabs.
+  function findCaptchaImage(cap) {
+    const shown = [...document.images].filter(i => i.offsetParent !== null && i.width > 20 && i.height > 10);
+    let img = shown.find(i => /captcha/i.test(i.src + ' ' + i.id + ' ' + i.alt + ' ' + i.className));
+    if (!img && cap) {
+      const r = cap.getBoundingClientRect();
+      img = shown.map(i => { const q = i.getBoundingClientRect(); return { i, d: Math.hypot(q.left - r.left, q.top - r.top) }; }).sort((a, b) => a.d - b.d)[0]?.i;
+    }
+    return img || null;
+  }
+  async function imageData(img) {
+    if (!img.complete || !img.naturalWidth) await new Promise(r => { img.addEventListener('load', r, { once: true }); img.addEventListener('error', r, { once: true }); setTimeout(r, 5000); });
+    try {
+      const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+      c.getContext('2d').drawImage(img, 0, 0); return c.toDataURL('image/png');
+    } catch { return null; }
+  }
+  async function deskCaptcha(cap, submit) {
+    const key = 'mg-desk-attempt:' + job.site;
+    const fresh = sessionStorage.getItem('mg-desk-fresh') === '1';
+    sessionStorage.removeItem('mg-desk-fresh');
+    const attempt = Number(sessionStorage.getItem(key) || 0) + (fresh ? 0 : 1);
+    sessionStorage.setItem(key, String(attempt));
+    const errText = (text().match(/[^\n]*(INVALID|INCORRECT|WRONG|NOT FOUND|NO RECORD)[^\n]*/) || [])[0];
+    const send = async () => {
+      const img = findCaptchaImage(cap);
+      const image = img ? await imageData(img) : null;
+      chrome.runtime.sendMessage({ type: 'mg-captcha', image, attempt, note: attempt > 1 && errText ? errText.trim().slice(0, 140) : null }).catch(() => {});
+    };
+    chrome.runtime.onMessage.addListener(m => {
+      if (m.type === 'mg-solve' && m.code) { cap.value = String(m.code).trim(); cap.dispatchEvent(new Event('input', { bubbles: true })); banner('code received — opening the bill…'); submit(); }
+      if (m.type === 'mg-new-captcha') {
+        const img = findCaptchaImage(cap);
+        if (img && /^https?:/.test(img.src)) { const u = new URL(img.src); u.searchParams.set('mgr', String(Date.now())); img.src = u.href; setTimeout(send, 300); }
+        else { sessionStorage.setItem('mg-desk-fresh', '1'); location.reload(); }
+      }
+    });
+    await send();
+  }
+  const submitNear = cap => () => {
+    const f = cap.form;
+    const b = f && [...f.querySelectorAll('input[type=submit],button[type=submit],input[type=image],button:not([type])')].find(visible);
+    if (b) b.click(); else if (f) f.requestSubmit ? f.requestSubmit() : f.submit();
+    else cap.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  };
   const captchaBox = () => [...document.querySelectorAll('input[type=text],input:not([type])')].find(i => visible(i) && /captcha|code|verif/i.test(i.name + ' ' + i.id + ' ' + (i.placeholder || '')));
   // The bill can sit in a frame of the page (LESCO): read the frames too.
   const frames = () => [...document.querySelectorAll('iframe,frame')].map(f => { try { return { f, doc: f.contentDocument }; } catch { return { f, doc: null }; } });
@@ -90,6 +137,7 @@
     } else banner('reference ' + job.ref + ' filled. Type the CAPTCHA code and press Enter.');
     sessionStorage.setItem('mg-tried', job.ref);
     if (cap) { cap.focus(); cap.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('btnSearch')?.click(); } }); }
+    if (job.desk && cap) { await deskCaptcha(cap, () => document.getElementById('btnSearch')?.click()); return; }
     status('captcha', 'Waiting for you to type the CAPTCHA on the bill page.');
     return;
   }
@@ -98,6 +146,7 @@
   const cap = captchaBox();
   if (!billShown && cap) {
     cap.focus();
+    if (job.desk) { banner('CAPTCHA sent to MeterGuard — type it there.'); await deskCaptcha(cap, submitNear(cap)); return; }
     banner('type the CAPTCHA code shown on this page and continue.');
     status('captcha', 'Waiting for you to type the CAPTCHA on the bill page.');
     return;

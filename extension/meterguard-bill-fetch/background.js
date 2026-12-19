@@ -16,9 +16,10 @@ async function openJob(job) {
   if (disco === 'LESCO' && job.lescoMenu !== false) url = chrome.runtime.getURL('lesco.html') + '#' + encodeURIComponent(JSON.stringify(job));
   else if (PITC[disco]) url = 'https://bill.pitc.com.pk/' + PITC[disco];
   else return toApp(job, { type: 'mg-bill-error', error: 'No web bill page known for ' + (job.disco || 'this DISCO') });
-  const tab = await chrome.tabs.create({ url, active: true });
+  // CAPTCHA Desk: the bill page loads in a background tab; its CAPTCHA is shown and typed in MeterGuard.
+  const tab = await chrome.tabs.create({ url, active: !job.desk });
   await setJob(tab.id, job);
-  toApp(job, { type: 'mg-bill-status', status: 'opened', text: 'Bill page opened — type the CAPTCHA there.' });
+  toApp(job, { type: 'mg-bill-status', status: 'opened', text: job.desk ? 'Bill page loading…' : 'Bill page opened — type the CAPTCHA there.' });
 }
 
 async function capture(tabId, job, pageUrl) {
@@ -30,7 +31,7 @@ async function capture(tabId, job, pageUrl) {
     await toApp(job, { type: 'mg-bill', pdf: res.data, url: pageUrl });
     await setJob(tabId, null);
     if (job.closeTab !== false) setTimeout(() => chrome.tabs.remove(tabId).catch(() => {}), 400);
-    chrome.tabs.update(job.appTab, { active: true }).catch(() => {});
+    if (!job.desk) chrome.tabs.update(job.appTab, { active: true }).catch(() => {});
   } catch (e) {
     await chrome.debugger.detach(target).catch(() => {});
     toApp(job, { type: 'mg-bill-error', error: 'Could not save the bill as PDF: ' + (e && e.message || e) });
@@ -40,6 +41,19 @@ async function capture(tabId, job, pageUrl) {
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     if (msg.type === 'mg-fetch') { await openJob({ ...msg.job, appTab: sender.tab.id }); reply({ ok: true }); return; }
+    // CAPTCHA Desk commands from MeterGuard, addressed by site code.
+    if (/^mg-desk-/.test(msg.type)) {
+      if (msg.type === 'mg-desk-open') { await openJob({ ...msg.job, desk: true, appTab: sender.tab.id }); reply({ ok: true }); return; }
+      const all = await getJobs();
+      const id = Object.keys(all).find(k => all[k].site === msg.site);
+      if (!id) { reply({ ok: false }); return; }
+      const tabId = Number(id);
+      if (msg.type === 'mg-desk-solve') await chrome.tabs.sendMessage(tabId, { type: 'mg-solve', code: msg.code }).catch(() => {});
+      if (msg.type === 'mg-desk-reload') await chrome.tabs.sendMessage(tabId, { type: 'mg-new-captcha' }).catch(() => chrome.tabs.reload(tabId));
+      if (msg.type === 'mg-desk-show') await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+      if (msg.type === 'mg-desk-close') { all[id].silent = true; await chrome.storage.session.set({ jobs: all }); await chrome.tabs.remove(tabId).catch(() => {}); }
+      reply({ ok: true }); return;
+    }
     if (msg.type === 'mg-save-manual') {
       const tabs = await chrome.tabs.query({ url: ['https://meterguard-51oi-three.vercel.app/*', 'https://*.vercel.app/*', 'http://localhost/*'] });
       const app = tabs.find(t => /meterguard/i.test(t.url || '')) || tabs[0];
@@ -52,6 +66,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (msg.type === 'mg-job?') { reply({ job: job || null }); return; }
     if (!job) { reply({ ok: false }); return; }
     if (msg.type === 'mg-bill-ready') { reply({ ok: true }); await capture(sender.tab.id, job, msg.url); return; }
+    if (msg.type === 'mg-captcha') { await toApp(job, { type: 'mg-captcha', image: msg.image, attempt: msg.attempt, note: msg.note }); reply({ ok: true }); return; }
     if (msg.type === 'mg-page-status') { await toApp(job, { type: 'mg-bill-status', status: msg.status, text: msg.text }); reply({ ok: true }); return; }
     reply({ ok: false });
   })();
@@ -60,7 +75,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 
 chrome.tabs.onRemoved.addListener(async tabId => {
   const jobs = await getJobs(), job = jobs[tabId];
-  if (job) { await setJob(tabId, null); toApp(job, { type: 'mg-bill-status', status: 'closed', text: 'Bill tab closed before the bill was saved.' }); }
+  if (job) { await setJob(tabId, null); if (!job.silent) toApp(job, { type: 'mg-bill-status', status: 'closed', text: 'Bill tab closed before the bill was saved.' }); }
 });
 
 // A bill that the DISCO page opens in a new window belongs to the same site.

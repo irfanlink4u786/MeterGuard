@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { Download, Globe, Pause, Play, PlugZap, Layers, FileCheck, FileClock } from 'lucide-react';
+import { Download, Globe, Pause, Play, PlugZap, Layers, FileCheck, FileClock, Keyboard } from 'lucide-react';
 import type { BillCycle, BillSite } from './BillUpload';
 import { readBillPdf, accountKey } from './billPdf';
 import { dayIn } from './readingDates';
+import CaptchaDesk from './CaptchaDesk';
 
 type Account = { site_id: string; consumer_id: string | null; reference_no: string | null; ru?: string | null; disco?: string | null };
 type Status = 'pending' | 'opened' | 'captcha' | 'reading' | 'saved' | 'same' | 'review' | 'error' | 'skipped';
@@ -34,7 +35,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   }, [ext]);
   const [state, setState] = useState<Record<string, State>>({});
   const [running, setRunning] = useState(false);
-  const [view,setView]=useState<'coverage'|'fetch'>('fetch');
+  const [view,setView]=useState<'coverage'|'fetch'|'desk'>('fetch');
   const [coverageMonth,setCoverageMonth]=useState(()=>{const d=new Date(Date.now()+5*3600e3);return new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()-1,1)).toISOString().slice(0,7)});
   const [coverageFilter,setCoverageFilter]=useState('all');
   const [coverageGrid,setCoverageGrid]=useState('');
@@ -120,7 +121,9 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     setAccounts(a => [...a.filter(x => x.site_id !== r.site.id), row as unknown as Account]);
     setAcctMsg(m => ({ ...m, [r.site.id]: '' }));
   }
-  const setRow = (id: string, s: Partial<State>) => setState(m => ({ ...m, [id]: { ...(m[id] ?? { status: 'pending', text: '' }), ...s } as State }));
+  // The latest state of each row, readable straight after an await (the CAPTCHA Desk needs each bill's outcome).
+  const outcome = useRef<Record<string, State>>({});
+  const setRow = (id: string, s: Partial<State>) => { outcome.current[id] = { ...(outcome.current[id] ?? { status: 'pending', text: '' }), ...s } as State; setState(m => ({ ...m, [id]: { ...(m[id] ?? { status: 'pending', text: '' }), ...s } as State })); };
   const stateRef = useRef(state); useEffect(() => { stateRef.current = state; }, [state]);
 
   function open(r: Row) {
@@ -238,6 +241,18 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows]);
 
+  /** CAPTCHA Desk: save one fetched bill and report whether it counts as saved for this month. */
+  const rowsRef = useRef(rows); rowsRef.current = rows;
+  async function deskProcess(d: { site: BillSite }, file: File) {
+    const r = rowsRef.current.find(x => x.site.id === d.site.id);
+    if (!r) return { saved: false, text: 'Site no longer in scope' };
+    outcome.current[r.site.id] = { status: 'pending', text: '' };
+    await handle(r, file);
+    const o = outcome.current[r.site.id];
+    if (o.status === 'saved') return { saved: true, text: o.text };
+    if (o.status === 'same') return { saved: false, text: 'DISCO still shows the previous bill — new bill not issued yet' };
+    return { saved: false, text: o.text || 'Bill not saved' };
+  }
   const start = () => { runningRef.current = true; setRunning(true); currentRef.current = null; next(); };
   const stop = () => { runningRef.current = false; setRunning(false); };
   const download = (r: Row) => { const f = state[r.site.id]?.file; if (!f) return; const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = `Bill_${r.site.site_code}_${state[r.site.id]?.month ?? 'latest'}.pdf`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
@@ -267,8 +282,12 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   const exportCoverage=()=>{const q=(v:unknown)=>'"'+String(v??'').replace(/"/g,'""')+'"';const csv=[['Site','Grid','DISCO',...months,'Selected month status','Latest PDF','Estimated availability'],...filtered.map(r=>[r.site.site_code,r.site.grid,r.disco,...months.map(m=>statusFor(r,m).label),statusFor(r,coverageMonth).label,r.latestPdf?.billing_month??null,dateLabel(statusFor(r,coverageMonth).due)])].map(a=>a.map(q).join(',')).join('\r\n');const u=URL.createObjectURL(new Blob(['\uFEFF'+csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=u;a.download='MeterGuard_PDF_Coverage_'+region+'_'+coverageMonth+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
   const openCoveragePdf=async(b:BillCycle)=>{setCoverageError('');const {data,error}=await client.storage.from('meter-bills').createSignedUrl(b.bill_pdf_path!,300);if(error||!data?.signedUrl){setCoverageError(error?.message||'PDF unavailable');setNotice({kind:'err',text:error?.message||'PDF unavailable'});return;}window.open(data.signedUrl,'_blank','noopener,noreferrer');};
   return <section className="mg-reading-panel mg-fetch"><style>{`.mg-fetch .coverage-tools{display:grid;grid-template-columns:minmax(150px,1fr) minmax(140px,1fr) minmax(140px,1fr) auto auto;gap:10px;align-items:center;margin:14px 0}.mg-fetch .coverage-tools input,.mg-fetch .coverage-tools select{width:100%;min-width:0;margin:0;height:40px;box-sizing:border-box}.mg-fetch .coverage-tools button{white-space:nowrap;height:40px}.mg-fetch .coverage-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}.mg-fetch .coverage-kpis button{width:100%;min-width:0;text-align:left;display:flex;flex-direction:column;align-items:flex-start;padding:16px 20px;border-radius:12px;background:#f1f7f5;border:1px solid #d4e4df;gap:4px}.mg-fetch .coverage-kpis button.ok{background:#e8f7ed;color:#13753e}.mg-fetch .coverage-kpis button.overdue{background:#fff0ee;color:#b52c2c}.mg-fetch .coverage-kpis button.on{outline:2px solid currentColor;outline-offset:-2px}.mg-fetch .coverage-kpis b{font-size:30px;line-height:1.1;font-variant-numeric:tabular-nums}.mg-fetch .coverage-progress{background:#f2f7f5;border:1px solid #dbe8e2;border-radius:10px;padding:12px 16px;margin:12px 0 16px}.mg-fetch .coverage-progress-head{display:flex;justify-content:space-between;align-items:center;font-size:13px;margin-bottom:8px}.mg-fetch .coverage-track{height:9px;border-radius:8px;background:#e8d9d7;overflow:hidden}.mg-fetch .coverage-track>div{height:100%;background:#16845e;border-radius:8px}.mg-fetch .coverage-table tbody tr:nth-child(even){background:#f7faf9}.mg-fetch .coverage-table td{padding:9px 12px}.mg-fetch .coverage-table th{padding:10px 12px;white-space:nowrap}.mg-fetch .coverage-table tbody tr:hover{background:#eaf5ef}@media(max-width:900px){.mg-fetch .coverage-tools{grid-template-columns:repeat(2,minmax(0,1fr))}.mg-fetch .coverage-kpis button{padding:10px; font-size:11px}.mg-fetch .coverage-kpis b{font-size:22px}.mg-fetch .coverage-kpis{gap:6px}}.mg-fetch .coverage-kpis button{background:linear-gradient(120deg,#164a9e,#2879df);color:white;border:0;box-shadow:0 4px 12px #163b7520}.mg-fetch .coverage-kpis button.ok{background:linear-gradient(120deg,#087443,#16a568);color:white}.mg-fetch .coverage-kpis button.overdue{background:linear-gradient(120deg,#b51e35,#e44b50);color:white}.mg-fetch .coverage-kpis button b{color:white}.mg-fetch .coverage-kpis button.on{outline:3px solid #e6b94e;outline-offset:-3px}.mg-fetch .coverage-progress{background:linear-gradient(110deg,#5631a0,#8551ca);color:white;border:0}.mg-fetch .coverage-progress-head,.mg-fetch .coverage-progress-head strong,.mg-fetch .coverage-progress-head b{color:white}.mg-fetch .coverage-track{background:#ffffff45}.mg-fetch .coverage-track>div{background:#fff}.mg-fetch .coverage-kpis button svg{color:white;margin-bottom:4px}.mg-fetch .coverage-kpis{grid-template-columns:repeat(6,minmax(0,1fr))}.mg-fetch .coverage-kpis button.waiting{background:linear-gradient(120deg,#925700,#c28a19);color:white}.mg-fetch .coverage-kpis button.missing{background:linear-gradient(120deg,#475569,#64748b);color:white}.mg-fetch .coverage-cell{display:inline-block;white-space:nowrap;padding:5px 8px;border:0;border-radius:6px;font-size:11px;font-weight:600}.mg-fetch .coverage-cell.saved{background:#d9f5e3;color:#146534;cursor:pointer}.mg-fetch .coverage-cell.waiting{background:#fff0c7;color:#865500}.mg-fetch .coverage-cell.overdue{background:#fee2e2;color:#a61b2b}.mg-fetch .coverage-cell.missing{background:#edf0f3;color:#596575}@media(max-width:900px){.mg-fetch .coverage-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}`}</style>
-    <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:12}}><button type="button" className={view==='coverage'?'primary':'photo-btn'} onClick={()=>setView('coverage')}>Monthly PDF Coverage</button><button type="button" className={view==='fetch'?'primary':'photo-btn'} onClick={()=>setView('fetch')}>Fetch Bills</button></div>
-    {view==='coverage'?<>
+    <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:12}}><button type="button" className={view==='coverage'?'primary':'photo-btn'} onClick={()=>setView('coverage')}>Monthly PDF Coverage</button><button type="button" className={view==='fetch'?'primary':'photo-btn'} onClick={()=>setView('fetch')}>Fetch Bills</button><button type="button" className={view==='desk'?'primary':'photo-btn'} disabled={running} onClick={()=>setView('desk')}><Keyboard size={15}/> CAPTCHA Desk</button></div>
+    {view==='desk'?<>
+      <div className="mg-section-title"><Keyboard size={20} /> CAPTCHA Desk — {region} · {monthLabel(coverageMonth)} bills</div>
+      <p>Only the CAPTCHA is typed by you. The next three bills load in background tabs; their CAPTCHA pictures appear here one after another. Type the code and press <b>Enter</b> — the bill opens, is read, checked and saved by itself while you type the next one. <b>Esc</b> skips a site (it goes to Failed), <b>F2</b> gets a new picture. Closing this page or pressing Pause stops safely; Start again continues with the sites still pending. Billing month: <input type="month" value={coverageMonth} onChange={e=>{if(e.target.value)setCoverageMonth(e.target.value)}} style={{marginLeft:6}}/></p>
+      <CaptchaDesk client={client} region={region} month={coverageMonth} queue={queue.filter(r=>!r.pendingPdf)} all={scoped} isSaved={id=>savedIds.has(id)} ext={ext} operatorName={localStorage.getItem('mg_name')||''} process={deskProcess} onExit={()=>setView('fetch')}/>
+    </>:view==='coverage'?<>
       <div className="mg-section-title">Monthly Bill PDF Coverage — {region}</div>
       <p>Sites with any PDF counts all historical uploads. Selected month PDFs saved counts only the chosen billing month. Expected availability is estimated from the previous reading cycle plus five days.</p>
       <p style={{fontWeight:600}}>Billing month: {monthLabel(coverageMonth)} · Expected issuance month: {monthLabel(shiftMonth(coverageMonth,1))}. Bills are monitored one month in arrears.</p>
