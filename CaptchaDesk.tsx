@@ -23,13 +23,14 @@ const b64File = (b64: string, name: string) => { const bin = atob(b64), u = new 
 const post = (type: string, extra: Record<string, unknown>) => window.postMessage({ source: 'mg-app', type, ...extra }, location.origin);
 const newer = (v: string | null, min: string) => { if (!v) return false; const a = v.split('.').map(Number), b = min.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0); } return true; };
 
-export default function CaptchaDesk({ client, region, month, queue, all, isSaved, ext, operatorName, process, onExit }: {
+export default function CaptchaDesk({ client, region, month, queue, all, isSaved, ext, operatorName, process, autoStart, onExit }: {
   client: SupabaseClient; region: string; month: string;
   queue: DeskRow[];                 // sites still to fetch for this month (already in priority order)
   all: DeskRow[];                   // every site in scope, for progress
   isSaved: (id: string) => boolean; // this month's PDF is in MeterGuard
   ext: string | null; operatorName: string;
   process: (row: DeskRow, file: File) => Promise<Outcome>;
+  autoStart?: boolean;
   onExit: () => void;
 }) {
   const operator = useMemo(() => { let o = sessionStorage.getItem('mg_desk_op'); if (!o) { o = crypto.randomUUID(); sessionStorage.setItem('mg_desk_op', o); } return o; }, []);
@@ -138,6 +139,9 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
   const start = () => { taken.current = new Set(); activeRef.current = true; setActive(true); setSession(v => ({ ...v, started: v.started || Date.now() })); void fill(); setTimeout(() => input.current?.focus(), 50); };
   const pause = () => { activeRef.current = false; setActive(false); for (const s of slotsRef.current) { post('desk-close', { site: s.row.site.site_code }); release(s.row.site.id); } put([]); };
 
+  // Opened from the Start button: begin straight away.
+  const autoDone = useRef(false);
+  useEffect(() => { if (autoStart && !autoDone.current && ready && pending.length) { autoDone.current = true; start(); } });
   const current = slots.find(s => s.status === 'captcha');
   useEffect(() => { if (current) input.current?.focus(); }, [current?.row.site.id, current?.attempt]);
   const submit = () => {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { Download, Globe, Pause, Play, PlugZap, Layers, FileCheck, FileClock, Keyboard } from 'lucide-react';
+import { Download, Globe, Pause, PlugZap, Layers, FileCheck, FileClock, Keyboard } from 'lucide-react';
 import type { BillCycle, BillSite } from './BillUpload';
 import { readBillPdf, accountKey } from './billPdf';
 import { dayIn } from './readingDates';
@@ -35,7 +35,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   }, [ext]);
   const [state, setState] = useState<Record<string, State>>({});
   const [running, setRunning] = useState(false);
-  const [view,setView]=useState<'coverage'|'fetch'|'desk'>('fetch');
+  const [view,setView]=useState<'coverage'|'fetch'|'desk'>('fetch');const [deskAuto,setDeskAuto]=useState(false);
   const [coverageMonth,setCoverageMonth]=useState(()=>{const d=new Date(Date.now()+5*3600e3);return new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()-1,1)).toISOString().slice(0,7)});
   const [coverageFilter,setCoverageFilter]=useState('all');
   const [coverageGrid,setCoverageGrid]=useState('');
@@ -253,7 +253,56 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     if (o.status === 'same') return { saved: false, text: 'DISCO still shows the previous bill — new bill not issued yet' };
     return { saved: false, text: o.text || 'Bill not saved' };
   }
-  const start = () => { runningRef.current = true; setRunning(true); currentRef.current = null; next(); };
+  // Fetch one site: its CAPTCHA picture pops up here in front; the typed code goes to the bill page in a
+  // background tab and the bill PDF is saved by itself. Needs add-on 1.1.1 (older add-ons open the page in front).
+  type Quick = { row: Row; status: 'loading' | 'captcha' | 'solving' | 'saving'; image?: string | null; attempt?: number; note?: string | null; since: number };
+  const [quick, setQuick] = useState<Quick | null>(null);
+  const [quickCode, setQuickCode] = useState('');
+  const quickRef = useRef<Quick | null>(null); quickRef.current = quick;
+  const quickInput = useRef<HTMLInputElement | null>(null);
+  const deskReady = !!ext && ext.split('.').map(Number).reduce((v, n, i) => v + n * [1e6, 1e3, 1][i], 0) >= 1001001;
+  const quickPost = (type: string, extra: Record<string, unknown>) => window.postMessage({ source: 'mg-app', type, ...extra }, location.origin);
+  function quickFetch(r: Row) {
+    if (!deskReady) { open(r); return; }
+    if (quickRef.current) quickPost('desk-close', { site: quickRef.current.row.site.site_code });
+    setQuickCode('');
+    setQuick({ row: r, status: 'loading', since: Date.now() });
+    setRow(r.site.id, { status: 'opened', text: 'Loading the CAPTCHA…' });
+    quickPost('desk-open', { job: { site: r.site.site_code, siteId: r.site.id, disco: r.disco, ref: r.ref, consumer: r.consumer, ru: r.ru } });
+  }
+  const quickEnd = (closeTab: boolean) => { const q = quickRef.current; if (q && closeTab) quickPost('desk-close', { site: q.row.site.site_code }); setQuick(null); setQuickCode(''); };
+  const quickSubmit = () => {
+    const q = quickRef.current; if (!q || q.status !== 'captcha' || !quickCode.trim()) return;
+    quickPost('desk-solve', { site: q.row.site.site_code, code: quickCode.trim() });
+    setQuick({ ...q, status: 'solving', since: Date.now() }); setQuickCode('');
+    setRow(q.row.site.id, { status: 'captcha', text: 'Code sent — opening the bill…' });
+  };
+  const quickNew = () => { const q = quickRef.current; if (q) { quickPost('desk-reload', { site: q.row.site.site_code }); setQuick({ ...q, image: undefined }); } };
+  useEffect(() => {
+    const on = (e: MessageEvent) => {
+      const q = quickRef.current;
+      if (e.source !== window || e.data?.source !== 'mg-ext' || !q || e.data.site !== q.row.site.site_code) return;
+      const m = e.data, r = q.row;
+      if (m.type === 'mg-captcha') {
+        if ((m.attempt || 1) > 4) { setRow(r.site.id, { status: 'error', text: 'CAPTCHA not accepted after 4 tries' + (m.note ? ' — ' + m.note : '') }); quickEnd(true); return; }
+        setQuick({ ...q, status: 'captcha', image: m.image ?? null, attempt: m.attempt || 1, note: m.note || null, since: Date.now() });
+        setRow(r.site.id, { status: 'captcha', text: 'Type the CAPTCHA in the pop-up' });
+      } else if (m.type === 'mg-bill-status') {
+        if (m.status === 'closed') { setRow(r.site.id, { status: 'skipped', text: 'Bill tab closed — not fetched.' }); quickEnd(false); }
+        else if (m.status === 'accepted') { setQuick({ ...q, status: 'saving', since: Date.now() }); setRow(r.site.id, { status: 'reading', text: 'Code accepted — saving the bill…' }); }
+      } else if (m.type === 'mg-bill-error') { setRow(r.site.id, { status: 'error', text: m.error || 'Could not save the bill' }); quickEnd(true); }
+      else if (m.type === 'mg-bill') {
+        quickEnd(false);
+        void handle(r, b64File(m.pdf, `Bill_${r.site.site_code}.pdf`));
+      }
+    };
+    window.addEventListener('message', on);
+    const t = setInterval(() => { const q = quickRef.current; if (q && (q.status === 'loading' || q.status === 'solving') && Date.now() - q.since > 75e3) { setRow(q.row.site.id, { status: 'error', text: q.status === 'loading' ? 'Bill page did not load' : 'No bill shown after the code' }); quickEnd(true); } }, 5000);
+    return () => { window.removeEventListener('message', on); clearInterval(t); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => { if (quick?.status === 'captcha') quickInput.current?.focus(); }, [quick?.status, quick?.attempt]);
+
   const stop = () => { runningRef.current = false; setRunning(false); };
   const download = (r: Row) => { const f = state[r.site.id]?.file; if (!f) return; const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = `Bill_${r.site.site_code}_${state[r.site.id]?.month ?? 'latest'}.pdf`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
 
@@ -286,7 +335,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     {view==='desk'?<>
       <div className="mg-section-title"><Keyboard size={20} /> CAPTCHA Desk — {region} · {monthLabel(coverageMonth)} bills</div>
       <p>Only the CAPTCHA is typed by you. Bills load in background tabs; each CAPTCHA picture appears here as soon as the previous code is accepted (the DISCO allows one CAPTCHA at a time per website). Type the code and press <b>Enter</b> — the bill opens, is read, checked and saved by itself while you type the next one. <b>Esc</b> skips a site (it goes to Failed), <b>F2</b> gets a new picture. Closing this page or pressing Pause stops safely; Start again continues with the sites still pending. Billing month: <input type="month" value={coverageMonth} onChange={e=>{if(e.target.value)setCoverageMonth(e.target.value)}} style={{marginLeft:6}}/></p>
-      <CaptchaDesk client={client} region={region} month={coverageMonth} queue={queue.filter(r=>!r.pendingPdf)} all={scoped} isSaved={id=>savedIds.has(id)} ext={ext} operatorName={localStorage.getItem('mg_name')||''} process={deskProcess} onExit={()=>setView('fetch')}/>
+      <CaptchaDesk client={client} region={region} month={coverageMonth} queue={queue.filter(r=>!r.pendingPdf)} all={scoped} isSaved={id=>savedIds.has(id)} ext={ext} operatorName={localStorage.getItem('mg_name')||''} process={deskProcess} autoStart={deskAuto} onExit={()=>{setDeskAuto(false);setView('fetch')}}/>
     </>:view==='coverage'?<>
       <div className="mg-section-title">Monthly Bill PDF Coverage — {region}</div>
       <p>Sites with any PDF counts all historical uploads. Selected month PDFs saved counts only the chosen billing month. Expected availability is estimated from the previous reading cycle plus five days.</p>
@@ -300,7 +349,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       <div style={{display:'flex',gap:8,alignItems:'center',marginTop:10}}><button type="button" disabled={coveragePage<=1} onClick={()=>setCoveragePage(p=>p-1)}>Previous</button><span>{filtered.length} sites · Page {coveragePage} / {Math.max(1,Math.ceil(filtered.length/100))}</span><button type="button" disabled={coveragePage*100>=filtered.length} onClick={()=>setCoveragePage(p=>p+1)}>Next</button></div>
     </>:<>
     <div className="mg-section-title"><Globe size={20} /> Fetch Latest Bills from the DISCO website — {region}</div>
-    <p>Press <b>Start</b>. The bill page of the next site opens with its reference number already filled in; you type only the CAPTCHA code and press Enter. The bill is then saved to MeterGuard by itself (reading, units and 12-month history), the tab closes and the next site opens. Saved PDFs move to Saved Bills automatically; reading extraction does not block PDF coverage. If a bill page is open but nothing happens, press the green <b>⚡ Save this bill to MeterGuard</b> button at the bottom-right of the bill — keep this page open in another tab.</p>
+    <p>Press <b>Fetch</b> on a site. Its CAPTCHA picture pops up here; type the code and press Enter. The bill is then saved to MeterGuard by itself (reading, units and 12-month history). Saved PDFs move to Saved Bills automatically; reading extraction does not block PDF coverage. If a bill page is open but nothing happens, press the green <b>⚡ Save this bill to MeterGuard</b> button at the bottom-right of the bill — keep this page open in another tab.</p>
     {!ext && <div className="mg-bill-note warn mg-fetch-install"><PlugZap size={18} /><div><b>Install the MeterGuard Bill Fetch add-on once (Chrome or Edge).</b>
       <ol><li><a href={EXT_ZIP} download>Download the add-on</a> and unzip it (Extract All) to a folder you keep. The folder you pick in step 3 must contain <code>manifest.json</code>.</li>
         <li>Open <code>chrome://extensions</code> (Edge: <code>edge://extensions</code>) and turn on <b>Developer mode</b>.</li>
@@ -309,8 +358,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     {notice && <div className={'mg-bill-note ' + notice.kind}>{notice.text}<button type="button" onClick={() => setNotice(null)} aria-label="Dismiss">×</button></div>}
     <div className="mg-due-chips">{([{id:'pending',label:'Pending Fetch',n:queue.length},{id:'saved',label:'Saved Bills',n:savedRows.length},{id:'missing',label:'Missing Reference',n:noAccount}] as const).map(t=><button type="button" key={t.id} className={'mg-due-chip '+(fetchTab===t.id?'on ':'')+(t.id==='saved'?'ok':t.id==='missing'?'none':'all')} onClick={()=>setFetchTab(t.id)}><b>{t.n}</b>{t.label}</button>)}</div>
     <div className="mg-due-tools"><label>Billing month <input type="month" value={coverageMonth} onChange={e=>{if(e.target.value)setCoverageMonth(e.target.value)}} disabled={running}/></label>
-      {running ? <button type="button" className="primary" onClick={stop}><Pause size={16} /> Pause after this bill</button>
-        : <button type="button" className="primary" disabled={!ext || !queue.length || fetchTab!=='pending'} onClick={start}><Play size={16} /> Start</button>}
+      {running && <button type="button" className="primary" onClick={stop}><Pause size={16} /> Pause after this bill</button>}
       <select value={disco} onChange={e => setDisco(e.target.value)}><option value="all">All DISCOs</option>{discos.map(d => <option key={d}>{d}</option>)}</select>
 
     </div>
@@ -329,11 +377,33 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
           <td>{r.dueMonth ? monthLabel(r.dueMonth) : r.pendingPdf ? 'PDF saved' : r.lastMonth ? 'Not yet' : 'No bill PDF yet'}{r.missing > 1 && <small>{r.missing} bills behind</small>}</td>
           <td><span className={'mg-due-tag ' + ({ saved: 'ok', same: 'due', review: 'overdue', error: 'overdue' } as Record<string, string>)[s?.status ?? ''] }>{fetchTab==='saved'?'Saved':fetchTab==='missing'?'Missing reference':label[s?.status ?? 'pending']}</span>{s?.text && <small>{s.text}</small>}</td>
           <td>{fetchTab==='saved' ? <span>Saved</span> : fetchTab==='missing' ? <span>Account required</span> : s?.file && s.status !== 'saved' ? <button type="button" className="photo-btn" onClick={() => download(r)}><Download size={14} /> PDF</button>
-            : <button type="button" className="photo-btn" disabled={!ext || running || !fetchable(r)} title={fetchable(r) ? '' : 'Enter the reference no. first'} onClick={() => open(r)}><Globe size={14} /> Fetch</button>}</td>
+            : <button type="button" className="photo-btn" disabled={!ext || running || !!quick || !fetchable(r)} title={fetchable(r) ? '' : 'Enter the reference no. first'} onClick={() => quickFetch(r)}><Globe size={14} /> Fetch</button>}</td>
         </tr>;
       })}
         {!visibleRows.length && <tr><td colSpan={7} className="mg-bill-empty-row">No sites in this tab.</td></tr>}</tbody></table></div>
     
     </>}
+      {quick && <div className="overlay" style={{zIndex:60}} onMouseDown={e=>{if(e.target===e.currentTarget){setRow(quick.row.site.id,{status:'skipped',text:'Cancelled'});quickEnd(true);}}}>
+      <div className="dialog" style={{maxWidth:560}}>
+        <div className="dialog-header"><div><h2>Site {quick.row.site.site_code} · {quick.row.disco}</h2><p>{quick.row.ref ?? 'Cust ' + quick.row.consumer}{(quick.attempt??1)>1?` · try ${quick.attempt} of 4`:''}</p></div>
+          <button type="button" className="icon-btn" aria-label="Cancel" onClick={()=>{setRow(quick.row.site.id,{status:'skipped',text:'Cancelled'});quickEnd(true);}}>×</button></div>
+        <div style={{padding:'4px 22px 22px',display:'grid',gap:12}}>
+          <div style={{background:'#fff',border:'1px solid #d4e4df',borderRadius:12,minHeight:100,display:'flex',alignItems:'center',justifyContent:'center',padding:10}}>
+            {quick.status==='captcha'&&quick.image?<img src={quick.image} alt="CAPTCHA" style={{width:'100%',maxWidth:380}}/>
+            :quick.status==='captcha'&&quick.image===null?<span style={{textAlign:'center'}}>The CAPTCHA picture could not be copied. <button type="button" className="photo-btn" onClick={()=>quickPost('desk-show',{site:quick.row.site.site_code})}>Show the bill tab</button> and type it there.</span>
+            :<span style={{color:'#55707a'}}>{quick.status==='loading'?'Loading the CAPTCHA…':quick.status==='solving'?'Checking the code…':quick.status==='saving'?'Code accepted — saving the bill PDF…':'Loading new picture…'}</span>}
+          </div>
+          {quick.note&&<div style={{color:'#b45309',fontSize:13}}>DISCO page: {quick.note}</div>}
+          <input ref={quickInput} value={quickCode} onChange={e=>setQuickCode(e.target.value)} disabled={quick.status!=='captcha'} placeholder="Type the code and press Enter" autoComplete="off" spellCheck={false}
+            onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();quickSubmit();}else if(e.key==='Escape'){e.preventDefault();setRow(quick.row.site.id,{status:'skipped',text:'Cancelled'});quickEnd(true);}else if(e.key==='F2'){e.preventDefault();quickNew();}}}
+            style={{fontSize:26,letterSpacing:3,textAlign:'center',padding:'10px 12px',borderRadius:10,border:'2px solid #16845e',fontFamily:'ui-monospace,monospace'}}/>
+          <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',fontSize:12,color:'#55707a'}}>
+            <button type="button" className="primary" disabled={quick.status!=='captcha'||!quickCode.trim()} onClick={quickSubmit}>Submit</button>
+            <button type="button" className="photo-btn" disabled={quick.status!=='captcha'} onClick={quickNew}>New picture</button>
+            <span>Enter submit · F2 new picture · Esc cancel</span>
+          </div>
+        </div>
+      </div>
+    </div>}
   </section>;
 }
