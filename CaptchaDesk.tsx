@@ -104,7 +104,7 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
       const id = s.row.site.id;
       if (m.type === 'mg-captcha') {
         if ((m.attempt || 1) > MAX_ATTEMPTS) { finish(id, false, `CAPTCHA not accepted after ${MAX_ATTEMPTS} tries${m.note ? ' — ' + m.note : ''}`, true); return; }
-        patch(id, { status: 'captcha', image: m.image ?? null, attempt: m.attempt || 1, note: m.note || null, since: Date.now() });
+        patch(id, { status: 'captcha', image: typeof m.image === 'string' && m.image.startsWith('data:image/png;base64,') ? m.image : null, attempt: m.attempt || 1, note: m.note || null, since: Date.now() });
       } else if (m.type === 'mg-bill-status') {
         if (m.status === 'closed') finish(id, false, 'Bill tab was closed', false);
         else if (m.status === 'retry') patch(id, { note: m.text });
@@ -160,7 +160,7 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waiting.map(s => s.row.site.id + ':' + s.attempt).join(',')]);
   const submit = (s: Slot) => {
-    const code = (codes[s.row.site.id] || '').trim(); if (!code || s.status !== 'captcha') return;
+    const code = (codes[s.row.site.id] || '').trim(); if (!code || s.status !== 'captcha' || !s.image) return;
     post('desk-solve', { site: s.row.site.site_code, code });
     patch(s.row.site.id, { status: 'solving', since: Date.now() });
     setCodes(c => ({ ...c, [s.row.site.id]: '' }));
@@ -191,12 +191,12 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
     const id = s.row.site.id;
     return <div key={id} className={'dk-c ' + s.status}>
       <div className="dk-c-h"><b>{s.row.site.site_code}</b><span>{s.row.disco} · {s.row.ref ?? 'Cust ' + s.row.consumer}{(s.attempt ?? 1) > 1 ? ` · try ${s.attempt}/${MAX_ATTEMPTS}` : ''}</span></div>
-      <div className="dk-c-img">{s.status === 'captcha' && s.image ? <img src={s.image} alt={'CAPTCHA ' + s.row.site.site_code} />
+      <div className="dk-c-img">{s.status === 'captcha' && s.image ? <img src={s.image} alt={'CAPTCHA ' + s.row.site.site_code} onError={() => patch(id, { image: null, note: 'CAPTCHA image could not render. Open the bill tab to enter it there.' })} />
         : s.status === 'captcha' && s.image === null ? <button type="button" className="photo-btn" onClick={() => post('desk-show', { site: s.row.site.site_code })}><ExternalLink size={13} /> Picture not copied — type it in the bill tab</button>
         : <span>{s.status === 'captcha' ? 'Loading new picture…' : label[s.status]}</span>}</div>
       {s.note && s.status === 'captcha' && <div className="dk-c-note">{s.note}</div>}
       <div className="dk-c-row">
-        <input ref={el => { inputs.current[id] = el; }} className="dk-in" value={codes[id] || ''} disabled={s.status !== 'captcha'} onChange={e => setCodes(c => ({ ...c, [id]: e.target.value }))} onKeyDown={e => onKey(e, s)} placeholder={s.status === 'captcha' ? 'Code + Enter' : ''} autoComplete="off" autoCapitalize="off" spellCheck={false} aria-label={'CAPTCHA for site ' + s.row.site.site_code} />
+        <input ref={el => { inputs.current[id] = el; }} className="dk-in" value={codes[id] || ''} disabled={s.status !== 'captcha' || !s.image} onChange={e => setCodes(c => ({ ...c, [id]: e.target.value }))} onKeyDown={e => onKey(e, s)} placeholder={s.status === 'captcha' ? 'Code + Enter' : ''} autoComplete="off" autoCapitalize="off" spellCheck={false} aria-label={'CAPTCHA for site ' + s.row.site.site_code} />
         <button type="button" className="icon-btn" title="New picture (F2)" disabled={s.status !== 'captcha'} onClick={() => newImage(s)}><RefreshCw size={14} /></button>
         <button type="button" className="icon-btn" title="Skip this site (Esc)" onClick={() => skip(s)}><SkipForward size={14} /></button>
       </div>
