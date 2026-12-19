@@ -54,6 +54,12 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
   const [picked, setPicked] = useState(false);
   const [tab, setTab] = useState<'hist' | 'now' | 'found'>('hist');
   const [span, setSpan] = useState<6 | 12>(12);
+  const [hScope, setHScope] = useState<'grid' | 'all'>('grid');
+  const [hView, setHView] = useState<'month' | 'site'>('month');
+  const [sq, setSq] = useState('');
+  const [sFilter, setSFilter] = useState<'all' | 'above' | 'chronic'>('above');
+  const [sSort, setSSort] = useState<'excess' | 'months' | 'trend' | 'site'>('excess');
+  const [sShown, setSShown] = useState(50);
   const [found, setFound] = useState<'all' | ResultKind>('all');
 
   const now = Date.now();
@@ -137,15 +143,44 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
   const G = grids.find(g => g.grid === sel) || null;
   const S = G?.ss ?? [];
 
-  // ---------- historical
-  const hRows = useMemo(() => months.map(k => {
-    let billed = 0, hq = 0, n = 0, above = 0;
-    let excess = 0;
-    for (const x of S) { const v = x.months[k]; if (v == null || !x.hq || v > x.hq * 10) continue; billed += v; hq += x.hq; n++; excess += Math.max(0, v - x.hq); if (v > x.hq * 1.1) above++; }
-    return { k, billed, hq, n, above, excess };
-  }), [S, months]);
+  // ---------- historical (one grid, or the whole region)
+  const H = hScope === 'all' ? rows : S;
+  const ok = (x: SiteRow, k: string) => x.months[k] != null && !!x.hq && !(x.months[k] > x.hq * 10);
+  const hRows = useMemo(() => months.map((k, i) => {
+    let billed = 0, hq = 0, n = 0, above = 0, double = 0, excess = 0;
+    const tops: [string, number][] = [];
+    for (const x of H) { if (!ok(x, k)) continue; const v = x.months[k]; billed += v; hq += x.hq!; n++; const e = Math.max(0, v - x.hq!); excess += e; if (v > x.hq! * 1.1) above++; if (v > x.hq! * 2) double++; if (e > 0) tops.push([x.s.site_code, e]); }
+    tops.sort((a, b) => b[1] - a[1]);
+    return { k, i, billed, hq, n, above, double, excess, top: tops.slice(0, 3) };
+  }), [H, months]);
   const chronicMin = span === 12 ? 6 : 4;
-  const chronic = useMemo(() => S.filter(x => x.aboveMonths >= chronicMin).sort((a, b) => b.aboveMonths - a.aboveMonths || (b.billed ?? 0) - (a.billed ?? 0)), [S, chronicMin]);
+  const chronic = useMemo(() => H.filter(x => x.aboveMonths >= chronicMin).sort((a, b) => b.aboveMonths - a.aboveMonths || (b.billed ?? 0) - (a.billed ?? 0)), [H, chronicMin]);
+  // site-wise: one row per site with every month, totals and trend
+  const siteHist = useMemo(() => H.map(x => {
+    const ks = months.filter(k => ok(x, k)), half = Math.floor(months.length / 2);
+    const billed = ks.reduce((t, k) => t + x.months[k], 0), hqT = ks.length * (x.hq ?? 0), excess = ks.reduce((t, k) => t + Math.max(0, x.months[k] - x.hq!), 0);
+    const a1 = months.slice(0, half).filter(k => ok(x, k)), a2 = months.slice(half).filter(k => ok(x, k));
+    const m1 = a1.length ? a1.reduce((t, k) => t + x.months[k], 0) / a1.length : 0, m2 = a2.length ? a2.reduce((t, k) => t + x.months[k], 0) / a2.length : 0;
+    return { x, billed, hqT, excess, n: ks.length, avg: ks.length ? billed / ks.length : 0, trend: m1 ? m2 / m1 - 1 : null };
+  }), [H, months]);
+  const siteList = useMemo(() => {
+    const q = sq.trim().toLowerCase();
+    return siteHist.filter(r => (!q || `${r.x.s.site_code} ${r.x.co} ${r.x.sup} ${r.x.grid}`.toLowerCase().includes(q))
+      && (sFilter === 'all' || (sFilter === 'above' ? r.x.aboveMonths > 0 : r.x.aboveMonths >= chronicMin)))
+      .sort((a, b) => sSort === 'site' ? a.x.s.site_code.localeCompare(b.x.s.site_code, undefined, { numeric: true }) : sSort === 'months' ? b.x.aboveMonths - a.x.aboveMonths || b.excess - a.excess : sSort === 'trend' ? (b.trend ?? -9) - (a.trend ?? -9) : b.excess - a.excess);
+  }, [siteHist, sq, sFilter, sSort, chronicMin]);
+  useEffect(() => setSShown(50), [sq, sFilter, sSort, hScope, sel, span]);
+  function exportHist() {
+    const esc = (v: unknown) => { const t = v == null ? '' : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+    const name = hScope === 'all' ? region : G?.grid;
+    const lines = hView === 'month'
+      ? [['Bill month', 'Sites billed', 'Billed kWh', 'HQ kWh', 'Billed vs HQ %', 'Excess kWh', `Excess PKR @${RATE}`, 'Sites above HQ', 'Sites >2x HQ', 'Billed vs previous month %', 'Top sites by excess'].join(','),
+        ...hRows.map((r, i) => { const p = hRows[i - 1]; return [mLabel(r.k), r.n, Math.round(r.billed), Math.round(r.hq), r.hq ? (100 * (r.billed / r.hq - 1)).toFixed(1) : '', Math.round(r.excess), Math.round(r.excess * RATE), r.above, r.double, p && p.billed ? (100 * (r.billed / p.billed - 1)).toFixed(1) : '', r.top.map(t => `${t[0]} (${Math.round(t[1])})`).join(' ')].map(esc).join(','); })]
+      : [['Site', 'Grid', 'CO', 'Supervisor', 'HQ kWh', ...months.map(mLabel), `${span}m billed kWh`, `${span}m excess kWh`, `Excess PKR @${RATE}`, 'Months above HQ', 'Avg kWh/month', 'Trend %', 'Visits', 'Result of visits'].join(','),
+        ...siteList.map(r => [r.x.s.site_code, r.x.grid, r.x.co, r.x.sup, r.x.hq ?? '', ...months.map(k => r.x.months[k] ?? ''), Math.round(r.billed), Math.round(r.excess), Math.round(r.excess * RATE), r.x.aboveMonths, Math.round(r.avg), r.trend == null ? '' : (100 * r.trend).toFixed(1), r.x.visits, r.x.res ? RESULT[r.x.res.kind].label : 'Not visited'].map(esc).join(','))];
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv' }));
+    a.download = `MeterGuard_History_${hView === 'month' ? 'Monthwise' : 'Sitewise'}_${name}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
   const avgOf = (xs: typeof hRows) => { const b = xs.filter(x => x.n); return b.length ? b.reduce((t, x) => t + x.billed / x.n, 0) / b.length : 0; }; // avg kWh per billed site
   const last3 = avgOf(hRows.slice(-span / 2)), prev3 = avgOf(hRows.slice(0, span / 2));
 
@@ -232,22 +267,26 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
       </div>
 
       {tab === 'hist' && <>
-        <div className="span">History: {([12, 6] as const).map(n => <button type="button" key={n} className={span === n ? 'on' : ''} onClick={() => setSpan(n)}>Last {n} months</button>)}</div>
+        <div className="span" style={{ flexWrap: 'wrap', gap: 14 }}>
+          <span>Period: {([12, 6] as const).map(n => <button type="button" key={n} className={span === n ? 'on' : ''} onClick={() => setSpan(n)}>Last {n} months</button>)}</span>
+          <span>Scope: <button type="button" className={hScope === 'grid' ? 'on' : ''} onClick={() => setHScope('grid')}>Grid {G.grid}</button><button type="button" className={hScope === 'all' ? 'on' : ''} onClick={() => setHScope('all')}>All grids ({region})</button></span>
+          <span>View: <button type="button" className={hView === 'month' ? 'on' : ''} onClick={() => setHView('month')}>Month-wise</button><button type="button" className={hView === 'site' ? 'on' : ''} onClick={() => setHView('site')}>Site-wise</button></span>
+          <button type="button" onClick={exportHist} style={{ marginLeft: 'auto', minHeight: 32, padding: '0 14px', borderRadius: 9, border: 0, background: '#0f6e56', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>Export {hView === 'month' ? 'month-wise' : 'site-wise'}</button>
+        </div>
         <div className="ga-kpis">
           {kpi(`TOTAL EXCESS · ${span} MONTHS`, n0(hRows.reduce((t, x) => t + x.excess, 0)) + ' kWh', `PKR ${pkr(hRows.reduce((t, x) => t + x.excess, 0) * RATE)} above HQ`, ['#fff5f5', '#a32d2d'])}
           {kpi('AVG BILLED / MONTH', n0(hRows.reduce((t, x) => t + x.billed, 0) / Math.max(1, hRows.filter(x => x.n).length)) + ' kWh', `HQ ${n0(hRows.reduce((t, x) => t + x.hq, 0) / Math.max(1, hRows.filter(x => x.n).length))} kWh`, ['#e8f3fd', '#185fa5'])}
           {kpi('AVG EXCESS / MONTH', n0(hRows.reduce((t, x) => t + x.excess, 0) / Math.max(1, hRows.filter(x => x.n).length)) + ' kWh', `PKR ${pkr(hRows.reduce((t, x) => t + x.excess, 0) / Math.max(1, hRows.filter(x => x.n).length) * RATE)} per month`, ['#fdecec', '#a32d2d'])}
-          {kpi('MONTHS ABOVE HQ', `${hRows.filter(x => x.n && x.excess > x.hq * 0.1).length} of ${hRows.filter(x => x.n).length}`, 'grid excess >10% of HQ', ['#fdf1e3', '#9a5b00'])}
+          {kpi('MONTHS ABOVE HQ', `${hRows.filter(x => x.n && x.excess > x.hq * 0.1).length} of ${hRows.filter(x => x.n).length}`, 'excess >10% of HQ', ['#fdf1e3', '#9a5b00'])}
           {kpi('TREND', prev3 ? `${last3 >= prev3 ? '+' : ''}${Math.round(100 * (last3 / prev3 - 1))}%` : '—', `avg bill per site, last ${span / 2} months vs ${span / 2} before`, [last3 > prev3 ? '#fdecec' : '#e7f6ef', last3 > prev3 ? '#a32d2d' : '#0f6e56'])}
           {kpi('CHRONIC SITES', n0(chronic.length), `above HQ in ${chronicMin}+ of ${span} months · ${chronic.filter(x => !x.visits).length} never visited`, ['#f3ecfb', '#5b3aa0'])}
         </div>
+        {hView === 'month' ? <>
         <div className="ga-two">
-          <div className="ga-card"><h3>BILLED kWh vs HQ · GRID {G.grid} · by bill month</h3>
+          <div className="ga-card"><h3>BILLED kWh vs HQ · {hScope === 'all' ? region.toUpperCase() : 'GRID ' + G.grid} · by bill month</h3>
             <div className="ga-bars">{hRows.map(x => <div key={x.k}><em>{x.n ? (x.billed >= 1e5 ? Math.round(x.billed / 1e3) + 'k' : n0(x.billed)) : '—'}</em>
               <div className="c" style={{ height: `${x.n ? Math.max(2, 140 * x.billed / maxH) : 2}px`, background: x.n && x.excess > x.hq * 0.1 ? '#d9534f' : x.n ? '#0f6e56' : '#e3ece9' }} />
               {x.n > 0 && <i className="h" style={{ bottom: `${140 * x.hq / maxH + 17}px` }} />}<small>{mLabel(x.k)}</small></div>)}</div>
-            <div className="ga-tw"><table><thead><tr><th className="t">Month</th><th>Sites billed</th><th>Billed kWh</th><th>HQ kWh</th><th>Excess kWh</th><th>PKR</th><th>Sites above HQ</th></tr></thead>
-              <tbody>{hRows.map(x => <tr key={x.k}><td className="t"><b>{mLabel(x.k)}</b></td><td>{x.n}</td><td>{n0(x.billed)}</td><td>{n0(x.hq)}</td><td className={x.excess ? 'r' : 'g'}>{n0(x.excess)}</td><td>{pkr(x.excess * RATE)}</td><td>{x.above}</td></tr>)}</tbody></table></div>
           </div>
           <div className="ga-card"><h3>ALL GRIDS · % ABOVE HQ BY MONTH</h3>
             <div className="ga-tw"><table className="heat"><thead><tr><th className="t">Grid</th>{months.map(k => <th key={k} style={{ textAlign: 'center' }}>{mLabel(k)}</th>)}</tr></thead>
@@ -257,12 +296,36 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
             <small style={{ color: '#55707a', fontSize: 11.5 }}>Excess above HQ (site by site) as % of HQ, by bill month. Darker = worse. Click a grid.</small>
           </div>
         </div>
-        <div className="ga-card"><h3>CHRONIC SITES · ABOVE HQ IN {chronicMin}+ OF THE LAST {span} MONTHS</h3>
-          {!chronic.length ? <p style={{ fontSize: 13 }}>None.</p> : <div className="ga-tw"><table><thead><tr><th className="t">Site</th><th className="t">CO</th><th className="t">Supervisor</th><th>HQ</th>{months.map(k => <th key={k}>{mLabel(k)}</th>)}<th>Months above</th><th className="t">Visited</th></tr></thead>
-            <tbody>{chronic.slice(0, 25).map(x => <tr key={x.s.id}><td className="t"><b>{x.s.site_code}</b></td><td className="t">{x.co}</td><td className={'t' + (x.sup === '-' ? ' m' : '')}>{x.sup}</td><td>{n0(x.hq)}</td>
-              {months.map(k => <td key={k} className={x.months[k] != null && x.hq && x.months[k] > x.hq * 1.1 ? 'r' : ''}>{n0(x.months[k])}</td>)}<td><b>{x.aboveMonths}/{x.billedMonths}</b></td>
-              <td className="t">{x.res ? <span className="chip" style={{ background: RESULT[x.res.kind].bg, color: RESULT[x.res.kind].ink }}>{RESULT[x.res.kind].label.split(' — ')[0]}</span> : <span className="chip" style={{ background: '#fdecec', color: '#a32d2d' }}>Never visited</span>}</td></tr>)}</tbody></table></div>}
+        <div className="ga-card"><h3>MONTH-WISE ANALYSIS · {hScope === 'all' ? region.toUpperCase() : 'GRID ' + G.grid}</h3>
+          <div className="ga-tw"><table><thead><tr><th className="t">Bill month</th><th>Sites billed</th><th>Billed kWh</th><th>HQ kWh</th><th>Net vs HQ</th><th>Excess kWh (site by site)</th><th>PKR</th><th>Sites above HQ</th><th>Sites &gt;2× HQ</th><th>vs previous month</th><th className="t">Top sites by excess (kWh)</th></tr></thead>
+            <tbody>{hRows.map((r, i) => { const p = hRows[i - 1], ch = p && p.billed && r.billed ? r.billed / p.billed - 1 : null;
+              return <tr key={r.k}><td className="t"><b>{mLabel(r.k)}</b></td><td>{r.n || '—'}</td><td>{r.n ? n0(r.billed) : '—'}</td><td>{r.n ? n0(r.hq) : '—'}</td>
+                <td className={r.hq && r.billed > r.hq * 1.1 ? 'r' : 'g'}>{r.hq ? `${r.billed >= r.hq ? '+' : ''}${Math.round(100 * (r.billed / r.hq - 1))}%` : '—'}</td>
+                <td className={r.excess ? 'r' : 'g'}>{n0(r.excess)}</td><td>{pkr(r.excess * RATE)}</td><td>{r.above} <span className="m">({pc(r.above, r.n)}%)</span></td><td className={r.double ? 'r' : 'm'}>{r.double}</td>
+                <td className={ch == null ? 'm' : ch > 0.05 ? 'r' : ch < -0.05 ? 'g' : ''}>{ch == null ? '—' : `${ch > 0 ? '▲ +' : '▼ '}${Math.round(100 * ch)}%`}</td>
+                <td className="t" style={{ fontSize: 12 }}>{r.top.map(t => `${t[0]} (${n0(t[1])})`).join(' · ') || '—'}</td></tr>; })}
+              <tr style={{ fontWeight: 800, background: '#f6faf8' }}><td className="t">{span} months</td><td>—</td><td>{n0(hRows.reduce((t, r) => t + r.billed, 0))}</td><td>{n0(hRows.reduce((t, r) => t + r.hq, 0))}</td><td>—</td><td className="r">{n0(hRows.reduce((t, r) => t + r.excess, 0))}</td><td>{pkr(hRows.reduce((t, r) => t + r.excess, 0) * RATE)}</td><td>—</td><td>—</td><td>—</td><td className="t">—</td></tr>
+            </tbody></table></div>
         </div>
+        </> : <div className="ga-card">
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+            <h3>SITE-WISE ANALYSIS · {hScope === 'all' ? region.toUpperCase() : 'GRID ' + G.grid} · {n0(siteList.length)} sites</h3>
+            <div className="span" style={{ flexWrap: 'wrap' }}>
+              <input value={sq} onChange={e => setSq(e.target.value)} placeholder="Site, CO, supervisor, grid" style={{ minHeight: 32, borderRadius: 9, border: '1px solid #cfe0db', padding: '0 10px', font: 'inherit', fontWeight: 500 }} />
+              Show: {([['above', 'Above HQ any month'], ['chronic', `Chronic (${chronicMin}+ months)`], ['all', 'All sites']] as const).map(([k, l]) => <button type="button" key={k} className={sFilter === k ? 'on' : ''} onClick={() => setSFilter(k)}>{l}</button>)}
+              Sort: {([['excess', 'Excess'], ['months', 'Months above'], ['trend', 'Trend'], ['site', 'Site']] as const).map(([k, l]) => <button type="button" key={k} className={sSort === k ? 'on' : ''} onClick={() => setSSort(k)}>{l}</button>)}
+            </div>
+          </div>
+          <div className="ga-tw" style={{ maxHeight: 640, overflowY: 'auto' }}><table><thead style={{ position: 'sticky', top: 0, zIndex: 1 }}><tr><th className="t">Site</th>{hScope === 'all' && <th className="t">Grid</th>}<th className="t">CO</th><th className="t">Supervisor</th><th>HQ</th>{months.map(k => <th key={k}>{mLabel(k)}</th>)}<th>{span}m excess</th><th>PKR</th><th>Months above</th><th>Trend</th><th className="t">Visits</th></tr></thead>
+            <tbody>{siteList.slice(0, sShown).map(r => { const x = r.x; return <tr key={x.s.id}><td className="t"><b>{x.s.site_code}</b></td>{hScope === 'all' && <td className="t">{x.grid}</td>}<td className="t">{x.co}</td><td className={'t' + (x.sup === '-' ? ' m' : '')}>{x.sup}</td><td>{n0(x.hq)}</td>
+              {months.map(k => { const v = x.months[k], bad = v != null && x.hq && v > x.hq * 1.1 && v <= x.hq * 10, odd = v != null && x.hq && v > x.hq * 10;
+                return <td key={k} style={{ background: bad ? (v > x.hq! * 1.5 ? '#f6c9c7' : '#fde5e3') : v != null && x.hq ? '#eef8f2' : undefined, color: odd ? '#3b3f8f' : undefined }} title={odd ? 'bill >10× HQ — data to check' : undefined}>{v == null ? '—' : n0(v)}</td>; })}
+              <td className={r.excess ? 'r' : 'g'}>{n0(r.excess)}</td><td>{pkr(r.excess * RATE)}</td><td><b>{x.aboveMonths}/{x.billedMonths}</b></td>
+              <td className={r.trend == null ? 'm' : r.trend > 0.05 ? 'r' : r.trend < -0.05 ? 'g' : ''}>{r.trend == null ? '—' : `${r.trend > 0 ? '+' : ''}${Math.round(100 * r.trend)}%`}</td>
+              <td className="t">{x.res ? <span className="chip" style={{ background: RESULT[x.res.kind].bg, color: RESULT[x.res.kind].ink }}>{x.visits} · {RESULT[x.res.kind].label.split(' — ')[0]}</span> : <span className="chip" style={{ background: '#fdecec', color: '#a32d2d' }}>Never visited</span>}</td></tr>; })}</tbody></table></div>
+          {siteList.length > sShown && <button type="button" onClick={() => setSShown(n => n + 100)} style={{ marginTop: 10, minHeight: 34, padding: '0 14px', borderRadius: 9, border: '1px solid #cfe0db', background: '#fff', cursor: 'pointer', fontWeight: 700 }}>Show more ({siteList.length - sShown} left)</button>}
+          <small style={{ display: 'block', marginTop: 6, color: '#55707a', fontSize: 11.5 }}>Red = bill &gt;10% above HQ (darker &gt;50%), green = within HQ, blue = bill &gt;10× HQ (data to check, left out of totals). Trend = average bill of the later half of the period vs the earlier half.</small>
+        </div>}
       </>}
 
       {tab === 'now' && <>
