@@ -52,13 +52,14 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
   const [err, setErr] = useState('');
   const [sel, setSel] = useState<string | null>(null);
   const [picked, setPicked] = useState(false);
-  const [tab, setTab] = useState<'hist' | 'now' | 'found'>('now');
+  const [tab, setTab] = useState<'hist' | 'now' | 'found'>('hist');
+  const [span, setSpan] = useState<6 | 12>(12);
   const [found, setFound] = useState<'all' | ResultKind>('all');
 
   const now = Date.now();
   const pkNow = new Date(now + 5 * 3600e3);
   const curKey = pkNow.toISOString().slice(0, 7);
-  const months = useMemo(() => Array.from({ length: 6 }, (_, i) => new Date(Date.UTC(pkNow.getUTCFullYear(), pkNow.getUTCMonth() - 6 + i, 1)).toISOString().slice(0, 7)), [curKey]);
+  const months = useMemo(() => Array.from({ length: span }, (_, i) => new Date(Date.UTC(pkNow.getUTCFullYear(), pkNow.getUTCMonth() - span + i, 1)).toISOString().slice(0, 7)), [curKey, span]);
 
   useEffect(() => {
     let alive = true; setErr('');
@@ -143,9 +144,10 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
     for (const x of S) { const v = x.months[k]; if (v == null || !x.hq || v > x.hq * 10) continue; billed += v; hq += x.hq; n++; excess += Math.max(0, v - x.hq); if (v > x.hq * 1.1) above++; }
     return { k, billed, hq, n, above, excess };
   }), [S, months]);
-  const chronic = useMemo(() => S.filter(x => x.aboveMonths >= 4).sort((a, b) => b.aboveMonths - a.aboveMonths || (b.billed ?? 0) - (a.billed ?? 0)), [S]);
+  const chronicMin = span === 12 ? 6 : 4;
+  const chronic = useMemo(() => S.filter(x => x.aboveMonths >= chronicMin).sort((a, b) => b.aboveMonths - a.aboveMonths || (b.billed ?? 0) - (a.billed ?? 0)), [S, chronicMin]);
   const avgOf = (xs: typeof hRows) => { const b = xs.filter(x => x.n); return b.length ? b.reduce((t, x) => t + x.billed / x.n, 0) / b.length : 0; }; // avg kWh per billed site
-  const last3 = avgOf(hRows.slice(-3)), prev3 = avgOf(hRows.slice(0, 3));
+  const last3 = avgOf(hRows.slice(-span / 2)), prev3 = avgOf(hRows.slice(0, span / 2));
 
   // ---------- current month
   const fixEarly = useMemo(() => S.filter(x => x.atRisk && !x.suspect).sort((a, b) => Number(a.readDone) - Number(b.readDone) || (a.readAt ?? 9e15) - (b.readAt ?? 9e15) || b.fExcess - a.fExcess), [S]);
@@ -168,11 +170,11 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
     if (before.length) { const first = before.find(x => x.readAt)?.readAt; p.push({ n: before.length, title: `Visit ${before.length} at-risk site${before.length > 1 ? 's' : ''} before their DISCO reading`, detail: `Forecast above HQ and not visited this month${first ? ` — first reading ${dLabel(first)}` : ''}: ${codes(before)}. Check CP wiring, extra load and meter seal before the meter is read.`, kwh: kw(before, x => x.fExcess), tone: '#9a5b00', who: 'CO' }); }
     const high = rc('high'); if (high.length) p.push({ n: high.length, title: `Find the extra load at ${high.length} above-HQ site${high.length > 1 ? 's' : ''}`, detail: `Usage above HQ with no theft marked: ${codes(high)}. Check ACs, new equipment, tenant load, DG/CP changeover; if no reason, re-visit with security as suspected theft.`, kwh: kw(high, recoverOf), tone: '#9b2459', who: 'CO + MS GTL' });
     const disco = rc('disco'); if (disco.length) p.push({ n: disco.length, title: `Raise DISCO bill correction for ${disco.length} site${disco.length > 1 ? 's' : ''}`, detail: `Bill higher than the meter advanced: ${codes(disco)}. Submit our visit readings and photos for detection/estimated-unit correction.`, kwh: kw(disco, recoverOf), tone: '#185fa5', who: 'Regional billing' });
-    const chronicNever = chronic.filter(x => !x.visits); if (chronicNever.length) p.push({ n: chronicNever.length, title: `Visit ${chronicNever.length} chronic site${chronicNever.length > 1 ? 's' : ''} never visited`, detail: `Above HQ in 4+ of the last 6 months and no field visit yet: ${codes(chronicNever)}.`, kwh: kw(chronicNever, x => x.billed != null && x.hq ? Math.max(0, x.billed - x.hq) : 0), tone: '#5b3aa0', who: 'CO' });
+    const chronicNever = chronic.filter(x => !x.visits); if (chronicNever.length) p.push({ n: chronicNever.length, title: `Visit ${chronicNever.length} chronic site${chronicNever.length > 1 ? 's' : ''} never visited`, detail: `Above HQ in ${chronicMin}+ of the last ${span} months and no field visit yet: ${codes(chronicNever)}.`, kwh: kw(chronicNever, x => x.billed != null && x.hq ? Math.max(0, x.billed - x.hq) : 0), tone: '#5b3aa0', who: 'CO' });
     const need2 = rc('need2'); if (need2.length) p.push({ n: need2.length, title: `Second visit at ${need2.length} site${need2.length > 1 ? 's' : ''}`, detail: `Only one visit, usage cannot be measured: ${codes(need2)}. Re-read 1–7 days later.`, kwh: 0, tone: '#5b3aa0', who: 'CO' });
     const data = S.filter(x => x.noRef || x.pdfMissing || x.suspect); if (data.length) p.push({ n: data.length, title: `Fix bill data at ${data.length} site${data.length > 1 ? 's' : ''}`, detail: `${S.filter(x => x.noRef).length} without reference no., ${S.filter(x => x.pdfMissing).length} bill PDF missing, ${S.filter(x => x.suspect).length} bill >10× HQ to verify — without data the grid can't be tracked.`, kwh: 0, tone: '#55707a', who: 'Regional support' });
     return p;
-  }, [G, S, notYetRead, chronic]);
+  }, [G, S, notYetRead, chronic, chronicMin, span]);
 
   function exportCsv() {
     const esc = (v: unknown) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
@@ -193,12 +195,13 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
 .ga .ga-g.on{border:2px solid #0f3d33;background:#f2faf6}.ga .ga-g b{font-size:17px}.ga .ga-g small{font-size:11.5px;color:#40585a}.ga .ga-g em{position:absolute;top:8px;right:10px;font-style:normal;font-size:10px;font-weight:800;border-radius:10px;padding:2px 7px;color:#fff}
 .ga .ga-plan{background:linear-gradient(135deg,#fff7f2,#fff);border:1px solid #f1c9b4;border-radius:16px;padding:14px 16px;display:grid;gap:10px}.ga .ga-plan ol{margin:0;padding:0;list-style:none;display:grid;gap:8px}.ga .ga-plan li{display:grid;grid-template-columns:34px 1fr 150px;gap:12px;align-items:start;background:#fff;border:1px solid #eee3dc;border-radius:12px;padding:10px 12px}
 .ga .ga-plan .no{width:30px;height:30px;border-radius:50%;color:#fff;display:grid;place-items:center;font-weight:800}.ga .ga-plan li b{font-size:14px;color:#10231f}.ga .ga-plan li p{margin:3px 0 0;font-size:12.5px;color:#40585a;line-height:1.45}.ga .ga-plan .imp{text-align:right;font-size:12px;color:#40585a}.ga .ga-plan .imp b{display:block;font-size:16px}
-.ga .ga-tabs{display:flex;gap:4px;border-bottom:2px solid #d8e7e2}.ga .ga-tabs button{border:0;background:none;padding:10px 18px;font:inherit;font-weight:700;color:#55707a;cursor:pointer;border-bottom:3px solid transparent;margin-bottom:-2px}.ga .ga-tabs button.on{color:#0f3d33;border-bottom-color:#0f6e56}
+.ga .ga-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.ga .ga-tabs button{border:2px solid #d8e7e2;background:#fff;border-radius:14px;padding:12px 16px;font:inherit;font-size:16px;font-weight:800;color:#33504a;cursor:pointer;text-align:left}.ga .ga-tabs button small{display:block;font-size:12px;font-weight:600;color:#55707a;margin-top:2px}.ga .ga-tabs button.on{background:#0f3d33;border-color:#0f3d33;color:#fff}.ga .ga-tabs button.on small{color:#cfe7dd}
+.ga .span{display:flex;gap:6px;align-items:center;font-size:12.5px;font-weight:700;color:#33504a}.ga .span button{border:1px solid #d8e7e2;background:#fff;border-radius:16px;padding:4px 12px;cursor:pointer;font:inherit}.ga .span button.on{background:#0f6e56;color:#fff;border-color:#0f6e56}
 .ga .ga-k{border-radius:14px;padding:11px 13px;display:grid;gap:3px}.ga .ga-k span{font-size:10.5px;font-weight:800;letter-spacing:.05em}.ga .ga-k b{font-size:23px;color:#10231f;font-variant-numeric:tabular-nums;line-height:1.15}.ga .ga-k small{font-size:11.5px;color:#40585a}
 .ga .ga-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px}.ga .ga-card{background:#fff;border:1px solid #d8e7e2;border-radius:16px;padding:14px 16px}.ga .ga-two{display:grid;grid-template-columns:1.1fr .9fr;gap:14px}
 .ga .ga-tw{overflow-x:auto;margin-top:8px}.ga table{width:100%;border-collapse:collapse;font-size:12.5px}.ga th{font-size:10.5px;color:#55707a;text-align:right;padding:7px 8px;white-space:nowrap;background:#f6faf8}.ga td{padding:7px 8px;border-top:1px solid #eef3f1;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .ga th.t,.ga td.t{text-align:left}.ga .r{color:#a32d2d;font-weight:700}.ga .g{color:#0f6e56;font-weight:700}.ga .m{color:#94a3a8}.ga .chip{display:inline-block;border-radius:12px;padding:2px 8px;font-size:11.5px;font-weight:700}
-.ga .ga-bars{display:flex;align-items:end;gap:12px;height:180px;border-bottom:1px solid #d8e7e2;padding-top:18px}.ga .ga-bars>div{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:end;height:100%;position:relative}.ga .ga-bars .c{width:62%;border-radius:6px 6px 0 0}.ga .ga-bars .h{position:absolute;left:6%;right:6%;border-top:3px dashed #0f3d33}.ga .ga-bars em{font-style:normal;font-size:11px;font-weight:700}.ga .ga-bars small{font-size:11px;color:#40585a;margin-top:3px}
+.ga .ga-bars{display:flex;align-items:end;gap:6px;height:180px;border-bottom:1px solid #d8e7e2;padding-top:18px}.ga .ga-bars>div{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:end;height:100%;position:relative}.ga .ga-bars .c{width:62%;border-radius:6px 6px 0 0}.ga .ga-bars .h{position:absolute;left:6%;right:6%;border-top:3px dashed #0f3d33}.ga .ga-bars em{font-style:normal;font-size:10px;font-weight:700;white-space:nowrap}.ga .ga-bars small{font-size:11px;color:#40585a;margin-top:3px}
 .ga .heat td{text-align:center;font-weight:700;font-size:12px}.ga .rk{display:flex;gap:8px;flex-wrap:wrap}.ga .rk button{font:inherit;text-align:left;border:1px solid transparent;border-left:5px solid;border-radius:12px;padding:8px 12px;cursor:pointer;display:grid;gap:1px;min-width:130px}.ga .rk button.on{box-shadow:0 0 0 2px #10231f55}.ga .rk span{font-size:10.5px;font-weight:800}.ga .rk b{font-size:22px}
 @media(max-width:1000px){.ga .ga-two{grid-template-columns:1fr}.ga .ga-plan li{grid-template-columns:34px 1fr}.ga .ga-plan .imp{grid-column:2;text-align:left}}`}</style>
 
@@ -223,23 +226,25 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
       </div>
 
       <div className="ga-tabs">
-        <button type="button" className={tab === 'hist' ? 'on' : ''} onClick={() => setTab('hist')}>1 · Historical</button>
-        <button type="button" className={tab === 'now' ? 'on' : ''} onClick={() => setTab('now')}>2 · Current month ({mLabel(curKey)})</button>
-        <button type="button" className={tab === 'found' ? 'on' : ''} onClick={() => setTab('found')}>3 · Visited findings</button>
+        <button type="button" className={tab === 'hist' ? 'on' : ''} onClick={() => setTab('hist')}>1 · Historical<small>{mLabel(months[0])} – {mLabel(months[months.length - 1])} bills vs HQ</small></button>
+        <button type="button" className={tab === 'now' ? 'on' : ''} onClick={() => setTab('now')}>2 · Current month<small>{mLabel(curKey)} · fix before the DISCO reading</small></button>
+        <button type="button" className={tab === 'found' ? 'on' : ''} onClick={() => setTab('found')}>3 · Visited findings<small>what the field visits found</small></button>
       </div>
 
       {tab === 'hist' && <>
+        <div className="span">History: {([12, 6] as const).map(n => <button type="button" key={n} className={span === n ? 'on' : ''} onClick={() => setSpan(n)}>Last {n} months</button>)}</div>
         <div className="ga-kpis">
+          {kpi(`TOTAL EXCESS · ${span} MONTHS`, n0(hRows.reduce((t, x) => t + x.excess, 0)) + ' kWh', `PKR ${pkr(hRows.reduce((t, x) => t + x.excess, 0) * RATE)} above HQ`, ['#fff5f5', '#a32d2d'])}
           {kpi('AVG BILLED / MONTH', n0(hRows.reduce((t, x) => t + x.billed, 0) / Math.max(1, hRows.filter(x => x.n).length)) + ' kWh', `HQ ${n0(hRows.reduce((t, x) => t + x.hq, 0) / Math.max(1, hRows.filter(x => x.n).length))} kWh`, ['#e8f3fd', '#185fa5'])}
           {kpi('AVG EXCESS / MONTH', n0(hRows.reduce((t, x) => t + x.excess, 0) / Math.max(1, hRows.filter(x => x.n).length)) + ' kWh', `PKR ${pkr(hRows.reduce((t, x) => t + x.excess, 0) / Math.max(1, hRows.filter(x => x.n).length) * RATE)} per month`, ['#fdecec', '#a32d2d'])}
-          {kpi('MONTHS ABOVE HQ', `${hRows.filter(x => x.n && x.billed > x.hq * 1.1).length} of ${hRows.filter(x => x.n).length}`, 'grid total >10% above HQ', ['#fdf1e3', '#9a5b00'])}
-          {kpi('TREND', prev3 ? `${last3 >= prev3 ? '+' : ''}${Math.round(100 * (last3 / prev3 - 1))}%` : '—', 'avg bill per site, last 3 months vs 3 before', [last3 > prev3 ? '#fdecec' : '#e7f6ef', last3 > prev3 ? '#a32d2d' : '#0f6e56'])}
-          {kpi('CHRONIC SITES', n0(chronic.length), `above HQ in 4+ of 6 months · ${chronic.filter(x => !x.visits).length} never visited`, ['#f3ecfb', '#5b3aa0'])}
+          {kpi('MONTHS ABOVE HQ', `${hRows.filter(x => x.n && x.excess > x.hq * 0.1).length} of ${hRows.filter(x => x.n).length}`, 'grid excess >10% of HQ', ['#fdf1e3', '#9a5b00'])}
+          {kpi('TREND', prev3 ? `${last3 >= prev3 ? '+' : ''}${Math.round(100 * (last3 / prev3 - 1))}%` : '—', `avg bill per site, last ${span / 2} months vs ${span / 2} before`, [last3 > prev3 ? '#fdecec' : '#e7f6ef', last3 > prev3 ? '#a32d2d' : '#0f6e56'])}
+          {kpi('CHRONIC SITES', n0(chronic.length), `above HQ in ${chronicMin}+ of ${span} months · ${chronic.filter(x => !x.visits).length} never visited`, ['#f3ecfb', '#5b3aa0'])}
         </div>
         <div className="ga-two">
           <div className="ga-card"><h3>BILLED kWh vs HQ · GRID {G.grid} · by bill month</h3>
-            <div className="ga-bars">{hRows.map(x => <div key={x.k}><em>{x.n ? n0(x.billed) : '—'}</em>
-              <div className="c" style={{ height: `${x.n ? Math.max(2, 140 * x.billed / maxH) : 2}px`, background: x.n && x.billed > x.hq * 1.1 ? '#d9534f' : x.n ? '#0f6e56' : '#e3ece9' }} />
+            <div className="ga-bars">{hRows.map(x => <div key={x.k}><em>{x.n ? (x.billed >= 1e5 ? Math.round(x.billed / 1e3) + 'k' : n0(x.billed)) : '—'}</em>
+              <div className="c" style={{ height: `${x.n ? Math.max(2, 140 * x.billed / maxH) : 2}px`, background: x.n && x.excess > x.hq * 0.1 ? '#d9534f' : x.n ? '#0f6e56' : '#e3ece9' }} />
               {x.n > 0 && <i className="h" style={{ bottom: `${140 * x.hq / maxH + 17}px` }} />}<small>{mLabel(x.k)}</small></div>)}</div>
             <div className="ga-tw"><table><thead><tr><th className="t">Month</th><th>Sites billed</th><th>Billed kWh</th><th>HQ kWh</th><th>Excess kWh</th><th>PKR</th><th>Sites above HQ</th></tr></thead>
               <tbody>{hRows.map(x => <tr key={x.k}><td className="t"><b>{mLabel(x.k)}</b></td><td>{x.n}</td><td>{n0(x.billed)}</td><td>{n0(x.hq)}</td><td className={x.excess ? 'r' : 'g'}>{n0(x.excess)}</td><td>{pkr(x.excess * RATE)}</td><td>{x.above}</td></tr>)}</tbody></table></div>
@@ -252,7 +257,7 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
             <small style={{ color: '#55707a', fontSize: 11.5 }}>Excess above HQ (site by site) as % of HQ, by bill month. Darker = worse. Click a grid.</small>
           </div>
         </div>
-        <div className="ga-card"><h3>CHRONIC SITES · ABOVE HQ IN 4+ OF THE LAST 6 MONTHS</h3>
+        <div className="ga-card"><h3>CHRONIC SITES · ABOVE HQ IN {chronicMin}+ OF THE LAST {span} MONTHS</h3>
           {!chronic.length ? <p style={{ fontSize: 13 }}>None.</p> : <div className="ga-tw"><table><thead><tr><th className="t">Site</th><th className="t">CO</th><th className="t">Supervisor</th><th>HQ</th>{months.map(k => <th key={k}>{mLabel(k)}</th>)}<th>Months above</th><th className="t">Visited</th></tr></thead>
             <tbody>{chronic.slice(0, 25).map(x => <tr key={x.s.id}><td className="t"><b>{x.s.site_code}</b></td><td className="t">{x.co}</td><td className={'t' + (x.sup === '-' ? ' m' : '')}>{x.sup}</td><td>{n0(x.hq)}</td>
               {months.map(k => <td key={k} className={x.months[k] != null && x.hq && x.months[k] > x.hq * 1.1 ? 'r' : ''}>{n0(x.months[k])}</td>)}<td><b>{x.aboveMonths}/{x.billedMonths}</b></td>
