@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import AllVisits from './AllVisits';
+import NeverVisited from './NeverVisited';
 import ForecastActual from './ForecastActual';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { dayIn, monthBefore, nextOnDay, useReadingDays, type ReadingDay } from './readingDates';
@@ -10,7 +11,7 @@ import { dayIn, monthBefore, nextOnDay, useReadingDays, type ReadingDay } from '
 // Without a bill, any noted field reading is the starting point: the rate between noted readings is projected to the
 // site's predicted DISCO reading date, and the monthly bill = rate x hours between two DISCO reading dates.
 
-export type ReconSite = { id: string; site_code: string; grid: string | null; sub_region: string | null; cluster_owner: string | null; monthly_limit: number | null };
+export type ReconSite = { id: string; site_code: string; grid: string | null; sub_region: string | null; cluster_owner: string | null; monthly_limit: number | null; security_supervisor?: string | null; guard_name?: string | null };
 export type ReconReading = { id: string; site_id: string; reading_at: string; total_register: number | null; peak?: number | null; off_peak?: number | null; total_photo_path?: string | null; peak_photo_path?: string | null; off_peak_photo_path?: string | null; submitter_name?: string | null; submitter_mobile?: string | null };
 export type ReconCycle = { id: string; site_id: string; billing_month: string; reading_date: string | null; next_reading_date?: string | null; baseline_total: number | null; baseline_peak: number | null; baseline_offpeak: number | null; multiplier: number; last_billed_kwh: number | null; bill_pdf_path: string | null };
 type Master = { site_id: string; cluster_owner?: string | null; ms_gtl?: string | null };
@@ -183,7 +184,7 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
   const [query, setQuery] = useState('');
   const [shown, setShown] = useState(40);
   const [open, setOpen] = useState<string | null>(null);
-  const [view, setView] = useState<'recon' | 'visits' | 'forecast'>('recon');
+  const [view, setView] = useState<'recon' | 'visits' | 'never' | 'forecast'>('recon');
   const readingDay = useReadingDays(client, regionName, cycles);
 
   const rows = useMemo(() => {
@@ -223,8 +224,9 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
   }, [sites, readings, cycles, rmsCriteria, masterSites, readingDay]);
 
   const grids = useMemo(() => [...new Set(rows.map(r => r.site.grid || 'Unknown'))].sort(), [rows]);
-  const scoped = rows.filter(r => (grid === 'All' || (r.site.grid || 'Unknown') === grid) && `${r.site.site_code} ${r.site.grid || ''} ${r.co} ${r.gtl}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const scoped = rows.filter(r => (grid === 'All' || (r.site.grid || 'Unknown') === grid) && `${r.site.site_code} ${r.site.grid || ''} ${r.co} ${r.gtl} ${r.site.security_supervisor || ''}`.toLowerCase().includes(query.trim().toLowerCase()));
   const scopedIds = new Set(scoped.map(r => String(r.site.id)));
+  const visitedIds = useMemo(() => new Set(readings.filter(v => !String(v.id).startsWith('bill-')).map(v => String(v.site_id))), [readings]);
   const active = FILTERS.find(f => f.key === filter) ?? FILTERS[0];
   const list = scoped.filter(active.test);
   useEffect(() => setShown(40), [filter, grid, query, regionName]);
@@ -288,7 +290,7 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
       <div><span className="recon-eyebrow">{regionName.toUpperCase()} · CP BILL RECONCILIATION</span><h2>Site-wise Bill Reconciliation</h2><p>Last DISCO bill → field visits → next bill. The expected bill is projected from metered use after the 1st visit.</p></div>
       <div className="recon-tools">
         <label>GRID<select value={grid} onChange={e => setGrid(e.target.value)}><option value="All">All grids</option>{grids.map(g => <option key={g}>{g}</option>)}</select></label>
-        <label>SEARCH<input value={query} onChange={e => setQuery(e.target.value)} placeholder="Site ID, grid or CO" /></label>
+        <label>SEARCH<input value={query} onChange={e => setQuery(e.target.value)} placeholder="Site ID, grid, CO or supervisor" /></label>
         <button type="button" className="recon-export" onClick={exportCsv}>Export</button>
       </div>
     </div>
@@ -296,8 +298,10 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
       <button type="button" className={view === 'recon' ? 'on' : ''} onClick={() => setView('recon')}>Bill reconciliation</button>
       <button type="button" className={view === 'forecast' ? 'on' : ''} onClick={() => setView('forecast')}>Forecast vs actual bill</button>
       <button type="button" className={view === 'visits' ? 'on' : ''} onClick={() => setView('visits')}>All visits <b>{n0(readings.filter(v => !String(v.id).startsWith('bill-') && scopedIds.has(String(v.site_id))).length)}</b></button>
+      <button type="button" className={view === 'never' ? 'on' : ''} onClick={() => setView('never')}>Never visited <b>{n0(scoped.filter(r => !visitedIds.has(String(r.site.id))).length)}</b></button>
     </div>
-    {view === 'visits' ? <AllVisits rows={scoped} readings={readings} cycles={cycles} regionName={regionName} onEvidence={id => setOpen(id)} />
+    {view === 'never' ? <NeverVisited rows={scoped} readings={readings} regionName={regionName} onEvidence={id => setOpen(id)} />
+    : view === 'visits' ? <AllVisits rows={scoped} readings={readings} cycles={cycles} regionName={regionName} onEvidence={id => setOpen(id)} />
     : view === 'forecast' ? <ForecastActual rows={scoped} readings={readings} cycles={cycles} regionName={regionName} onEvidence={id => setOpen(id)} /> : <>
     <div className="recon-kpis">{kpis.map(x => <div key={x.label} style={{ background: x.c[0], borderColor: x.c[2] }}><span style={{ color: x.c[1] }}>{x.label}</span><b>{x.value}</b><small>{x.sub}</small></div>)}</div>
     <div className="recon-chips">{FILTERS.map(f => { const on = f.key === filter; return <button type="button" key={f.key} onClick={() => setFilter(f.key)} className={on ? 'on' : ''}><i style={{ background: TONE[f.tone].head }} />{f.label} <b>{n0(scoped.filter(f.test).length)}</b></button>; })}</div>

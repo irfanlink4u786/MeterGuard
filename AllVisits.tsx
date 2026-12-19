@@ -97,10 +97,10 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
 
   function exportCsv() {
     const esc = (v: unknown) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-    const head = ['Site', 'Sub-region', 'Grid', 'CO', 'Visits (all)', 'Visit no.', 'Visit date & time (PKT)', 'Visited by', 'Mobile', 'Total register', 'Peak', 'Off-peak', 'MF', 'kWh since previous visit', 'Hours since previous visit', 'kWh per day', 'HQ kWh per day', 'vs HQ %', 'Follows bill month', 'Bill read on', 'Days after bill', 'CP theft', 'Source'];
+    const head = ['Site', 'Sub-region', 'Grid', 'CO', 'Supervisor', 'Visits (all)', 'Visit no.', 'Visit date & time (PKT)', 'Visited by', 'Mobile', 'Total register', 'Peak', 'Off-peak', 'MF', 'kWh since previous visit', 'Hours since previous visit', 'kWh per day', 'HQ kWh per day', 'vs HQ %', 'Follows bill month', 'Bill read on', 'Days after bill', 'CP theft', 'Source'];
     const lines = [head.join(',')];
     for (const s of list) s.visits.forEach((x, i) => lines.push([
-      s.r.site.site_code, s.r.site.sub_region, s.r.site.grid, s.r.co, s.all, i + 1, stamp(x.v.reading_at), x.v.submitter_name, x.v.submitter_mobile,
+      s.r.site.site_code, s.r.site.sub_region, s.r.site.grid, s.r.co, s.r.site.security_supervisor || '-', s.all, i + 1, stamp(x.v.reading_at), x.v.submitter_name, x.v.submitter_mobile,
       x.v.total_register, x.v.peak, x.v.off_peak, s.r.mf, x.used == null ? '' : Math.round(x.used), x.hours == null ? '' : x.hours.toFixed(1),
       x.perDay == null ? '' : x.perDay.toFixed(1), s.r.hq ? (s.r.hq / 30).toFixed(1) : '', x.vsHq == null ? '' : (100 * x.vsHq).toFixed(1),
       x.bill ? x.bill.billing_month.slice(0, 7) : 'before first bill', x.bill ? stamp(x.bill.reading_date!) : '', x.afterBillDays == null ? '' : x.afterBillDays.toFixed(1),
@@ -134,7 +134,7 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
         <header onClick={() => setOpen(o => ({ ...o, [id]: !isOpen }))}>
           <b className="site">Site {s.r.site.site_code}</b>
           <span className={'av-badge' + (s.visits.length > 2 ? ' many' : '')}>{s.visits.length} visit{s.visits.length === 1 ? '' : 's'}{month !== 'all' && s.all !== s.visits.length ? ` (${s.all} in all)` : ''}</span>
-          <span>{s.r.site.grid || '—'} · {s.r.co}</span>
+          <span>{s.r.site.grid || '—'} · <b>CO</b> {s.r.co} · <b>Supervisor</b> {s.r.site.security_supervisor || '-'}</span>
           {s.months.map(([m, n]) => <span key={m} className="av-chip">{monthLabel(m)} ×{n}</span>)}
           <span className={'av-chip ' + (s.bill ? (billOld ? 'old' : 'bill') : 'old')}>{s.bill ? `Bill ${monthLabel(s.bill.billing_month.slice(0, 7))} read ${day(s.bill.reading_date!)}${billOld ? ' — old' : ''} · ${s.afterBill} visit${s.afterBill === 1 ? '' : 's'} after${s.beforeBill ? `, ${s.beforeBill} before` : ''}` : 'No bill in MeterGuard — visits compared with each other'}</span>
           <span className="grow" />
