@@ -28,7 +28,11 @@ export const RESULT: Record<ResultKind, { label: string; bg: string; ink: string
   improved: { label: 'Improved after visit — monitor', bg: '#e8f3fd', ink: '#185fa5', action: false, order: 5 },
   normal: { label: 'Normal — within HQ', bg: '#e7f6ef', ink: '#0f6e56', action: false, order: 6 },
 };
-type Result = { kind: ResultKind; why: string; action: string; nextBill: number | null; hqMonth: number | null; latestPct: number | null; forecast: string | null; forecastHigh: boolean };
+const SHORT: Record<ResultKind, string> = {
+  theft: 'Remove illegal connection · re-visit in 7 days', disco: 'Raise bill correction with DISCO', high: 'Find extra load · re-visit with security',
+  meter: 'Recheck register photo / MF', need2: 'Visit again (1–7 days later)', improved: 'One more visit before next bill', normal: 'No action · confirm next bill',
+};
+type Result = { kind: ResultKind; why: string; action: string; nextBill: number | null; hqMonth: number | null; latestPct: number | null; forecast: string | null; forecastHigh: boolean; perDay: number | null; hqDay: number | null; span: string };
 
 export function judge(r: VisitRow, analysed: { v: Visit; used: number | null; hours: number | null; perDay: number | null; vsHq: number | null }[], cycles: ReconCycle[], reads: ReconReading[]): Result {
   const hqDay = r.hq ? r.hq / 30 : null, hqMonth = r.hq ?? null;
@@ -58,9 +62,10 @@ export function judge(r: VisitRow, analysed: { v: Visit; used: number | null; ho
   const rateTxt = latest ? `${n0(latest.perDay)} kWh/day over ${latest.hours! >= 48 ? (latest.hours! / 24).toFixed(1) + ' days' : latest.hours!.toFixed(0) + ' h'} (to ${day(latest.v.reading_at)})` : '';
   const hqTxt = hqDay ? ` vs HQ ${n0(hqDay)} kWh/day` : ' (no HQ set)';
   const pctTxt = latestPct != null ? ` = ${latestPct > 0 ? '+' : ''}${(100 * latestPct).toFixed(0)}%` : '';
-  const base = { nextBill, hqMonth, latestPct, forecast, forecastHigh };
+  const base = { nextBill, hqMonth, latestPct, forecast, forecastHigh, perDay: latest?.perDay ?? null, hqDay, span: latest ? `${latest.hours! >= 48 ? (latest.hours! / 24).toFixed(1) + ' days' : latest.hours!.toFixed(0) + ' h'} to ${day(latest.v.reading_at)}` : '' };
 
-  if (lastNeg) return { ...base, kind: 'meter', why: 'The total register is LOWER than the previous visit — a misread, wrong photo, meter change or MF issue.', action: 'Recheck the register photo; if correct, record a meter change / MF and take a fresh reading.' };
+  if (lastNeg) return { ...base, nextBill: null, kind: 'meter', why: 'The total register is LOWER than the previous visit — a misread, wrong photo, meter change or MF issue.', action: 'Recheck the register photo; if correct, record a meter change / MF and take a fresh reading.' };
+  if (latest && latest.perDay! > 1440) return { ...base, nextBill: null, kind: 'meter', why: `Measured ${n0(latest.perDay)} kWh/day (${n0(latest.perDay! / 24)} kWh/h) is not possible for a site — wrong register, misread digit or wrong MF (×${r.mf}).`, action: 'Recheck the register photos and the MF on the bill; correct the reading, then take a fresh reading.' };
   if (!latest) return { ...base, kind: 'need2', why: analysed.length === 1 ? 'Only one visit — usage cannot be measured from a single reading.' : 'Visits are too close together (under 12 h) to measure usage.', action: 'Visit again at least 1 day later (ideally 7 days) and capture all three registers.' };
   if (theftNow && (latestPct == null || latestPct > 0.1)) return { ...base, kind: 'theft', why: `CP theft marked "Yes" on ${theftDay}; usage ${rateTxt}${hqTxt}${pctTxt}.`, action: 'Remove the illegal connection with the CO and security supervisor, photograph the meter before/after, then re-visit in 7 days — usage must fall to HQ.' };
   if (forecastDisco || (billed != null && latest.perDay != null && (latest.hours ?? 0) >= 72 && billed > latest.perDay * 30 * 1.15 && billed - latest.perDay * 30 >= 300)) return { ...base, kind: 'disco', why: forecastDisco ? 'The DISCO bill is higher than the units the meter actually advanced.' : `Last bill ${n0(billed)} kWh is above the metered usage of ~${n0(latest.perDay! * 30)} kWh/month (${rateTxt}).`, action: 'Raise a billing correction with the DISCO (detection / estimated units / adjustment) with our visit readings and photos as proof.' };
@@ -153,7 +158,7 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
   ];
   const rc = (k: ResultKind) => list.filter(s => s.res.kind === k).length;
   const needAction = list.filter(s => RESULT[s.res.kind].action).length;
-  const excess = list.reduce((t, s) => t + (RESULT[s.res.kind].action && s.res.nextBill != null && s.res.hqMonth ? Math.max(0, s.res.nextBill - s.res.hqMonth) : 0), 0);
+  const excess = list.reduce((t, s) => t + (['theft', 'disco', 'high'].includes(s.res.kind) && s.res.nextBill != null && s.res.hqMonth ? Math.max(0, s.res.nextBill - s.res.hqMonth) : 0), 0);
 
   function exportCsv() {
     const esc = (v: unknown) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
@@ -175,8 +180,12 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
     <style>{`.av{display:grid;gap:12px}.av .av-tools{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.av .av-tools label{display:grid;gap:4px;font-size:11px;font-weight:700;color:#33504a}
 .av .av-tools select{min-height:38px;padding:6px 10px;border-radius:9px;border:1px solid #cfe0db}.av .av-tools .chk{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;min-height:38px}
 .av .av-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}.av .av-act{cursor:pointer;border:2px solid #a32d2d !important;text-align:left;font:inherit}.av .av-act.on{box-shadow:0 0 0 3px #f3b9b9}
-.av .av-res{display:flex;gap:6px;flex-wrap:wrap}.av .av-res button{border:1px solid #d8e7e2;border-radius:18px;padding:5px 11px;font-size:12.5px;cursor:pointer;background:#fff}.av .av-res button.on{outline:2px solid #10231f}
-.av .av-out{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.3fr) minmax(0,.8fr);gap:10px;padding:10px 14px;border-top:1px solid #e3ece9}.av .av-out h5{margin:0 0 3px;font-size:10.5px;letter-spacing:.05em;color:#55707a}.av .av-out p{margin:0;font-size:13px;line-height:1.45}.av .av-out .fc{grid-column:1/-1;font-size:12.5px;background:#f6f8fb;border-radius:9px;padding:7px 10px}@media(max-width:900px){.av .av-out{grid-template-columns:1fr}}.av .av-kpis>div{border-radius:14px;padding:12px 14px;display:grid;gap:3px}.av .av-kpis span{font-size:11px;font-weight:800;letter-spacing:.04em}.av .av-kpis b{font-size:26px;color:#10231f;font-variant-numeric:tabular-nums}.av .av-kpis small{font-size:12px;color:#40585a}
+.av .av-sec{display:flex;align-items:baseline;gap:10px;margin-top:4px}.av .av-sec h4{margin:0;font-size:13px;letter-spacing:.06em;color:#0f3d33}.av .av-sec small{color:#55707a;font-size:12px}
+.av .av-rk{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px}.av .av-rk button{text-align:left;font:inherit;cursor:pointer;border:1px solid transparent;border-left:6px solid;border-radius:14px;padding:11px 13px;display:grid;gap:3px;transition:transform .1s}
+.av .av-rk button:hover{transform:translateY(-1px)}.av .av-rk button.on{box-shadow:0 0 0 3px #10231f22;border-color:#10231f55}.av .av-rk span{font-size:10.5px;font-weight:800;letter-spacing:.05em}.av .av-rk b{font-size:28px;color:#10231f;font-variant-numeric:tabular-nums;line-height:1.1}.av .av-rk small{font-size:11.5px;color:#40585a;line-height:1.35}
+.av .av-tiles{display:grid;grid-template-columns:1.15fr .9fr .9fr 1.25fr;gap:10px;padding:12px 14px;border-top:1px solid #e3ece9;background:#fbfdfc}.av .av-tile{border-radius:12px;padding:10px 12px;display:grid;gap:3px;align-content:start;border:1px solid #e3ece9;background:#fff}
+.av .av-tile span{font-size:10.5px;font-weight:800;letter-spacing:.05em;color:#55707a}.av .av-tile b{font-size:20px;color:#10231f;font-variant-numeric:tabular-nums;line-height:1.2}.av .av-tile b.t{font-size:15px}.av .av-tile small{font-size:11.5px;color:#40585a;line-height:1.35}
+.av .av-fc{margin:0 14px 12px;border-radius:10px;padding:8px 11px;font-size:12.5px;background:#f2f6fb;border-left:4px solid #185fa5}@media(max-width:1000px){.av .av-tiles{grid-template-columns:1fr 1fr}}.av .av-kpis>div{border-radius:14px;padding:12px 14px;display:grid;gap:3px}.av .av-kpis span{font-size:11px;font-weight:800;letter-spacing:.04em}.av .av-kpis b{font-size:26px;color:#10231f;font-variant-numeric:tabular-nums}.av .av-kpis small{font-size:12px;color:#40585a}
 .av .av-card{border:1px solid #d8e7e2;border-radius:14px;background:#fff;overflow:hidden}.av .av-card header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 14px;background:#f5faf8;cursor:pointer}
 .av .av-card header b.site{font-size:18px}.av .av-badge{background:#0f6e56;color:#fff;border-radius:20px;padding:3px 10px;font-size:12px;font-weight:800}.av .av-badge.many{background:#5b3aa0}
 .av .av-chip{background:#eef3f2;border-radius:16px;padding:3px 9px;font-size:12px;color:#33504a}.av .av-chip.bill{background:#e8f3fd;color:#185fa5}.av .av-chip.old{background:#fdecec;color:#a32d2d}
@@ -193,7 +202,16 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
         <span style={{ color: '#a32d2d', fontSize: 11, fontWeight: 800, letterSpacing: '.04em' }}>ACTION FOR NORMAL BILLING</span><b style={{ fontSize: 26, color: '#10231f' }}>{n0(needAction)}</b>
         <small style={{ fontSize: 12, color: '#40585a' }}>theft {rc('theft')} · DISCO {rc('disco')} · above HQ {rc('high')} · 2nd visit {rc('need2')}{rc('meter') ? ` · reading ${rc('meter')}` : ''}{excess ? ` · ~${n0(excess)} kWh/month above HQ to recover` : ''}</small>
       </button></div>
-    <div className="av-res"><button type="button" className={result === 'all' ? 'on' : ''} onClick={() => setResult('all')}>All results <b>{n0(list.length)}</b></button>{(Object.keys(RESULT) as ResultKind[]).sort((a, b) => RESULT[a].order - RESULT[b].order).filter(k => rc(k)).map(k => <button type="button" key={k} className={result === k ? 'on' : ''} style={{ background: RESULT[k].bg, color: RESULT[k].ink }} onClick={() => setResult(result === k ? 'all' : k)}>{RESULT[k].label} <b>{rc(k)}</b></button>)}</div>
+    <div className="av-sec"><h4>RESULT OF VISITS</h4><small>what the visits found at each site · click a card to list those sites</small></div>
+    <div className="av-rk">
+      <button type="button" className={result === 'all' ? 'on' : ''} style={{ background: '#f4f7f6', borderLeftColor: '#0f3d33' }} onClick={() => setResult('all')}><span style={{ color: '#0f3d33' }}>ALL VISITED SITES</span><b>{n0(list.length)}</b><small>{n0(list.length - needAction)} normal / improved</small></button>
+      {(Object.keys(RESULT) as ResultKind[]).sort((a, b) => RESULT[a].order - RESULT[b].order).map(k => {
+        const items = list.filter(s => s.res.kind === k), over = !['theft', 'disco', 'high'].includes(k) ? 0 : items.reduce((t, s) => t + (s.res.nextBill != null && s.res.hqMonth ? Math.max(0, s.res.nextBill - s.res.hqMonth) : 0), 0);
+        return <button type="button" key={k} className={result === k ? 'on' : ''} disabled={!items.length} style={{ background: RESULT[k].bg, borderLeftColor: RESULT[k].ink, opacity: items.length ? 1 : .5 }} onClick={() => setResult(result === k ? 'all' : k)}>
+          <span style={{ color: RESULT[k].ink }}>{RESULT[k].label.split(' — ')[0].toUpperCase()}</span><b>{n0(items.length)}</b>
+          <small>{SHORT[k]}{over >= 1 ? <><br /><b style={{ fontSize: 12, color: RESULT[k].ink }}>~{n0(over)} kWh/month above HQ</b></> : null}</small></button>;
+      })}
+    </div>
     {!list.length && <p>No field visits recorded{month === 'all' ? '' : ' in ' + monthLabel(month)} for this selection.</p>}
     {shownList.slice(0, shown).map(s => {
       const id = String(s.r.site.id), isOpen = open[id] ?? s === shownList[0], R = RESULT[s.res.kind];
@@ -209,12 +227,15 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
           <span style={{ fontSize: 12, color: '#55707a' }}>Last visit {day(new Date(s.last).toISOString())}</span>
           <button type="button" className="recon-evidence" onClick={e => { e.stopPropagation(); onEvidence(id); }}>View evidence</button>
         </header>
-        <div className="av-out" style={{ background: R.bg + '66' }}>
-          <div><h5>RESULT OF VISITS</h5><p style={{ color: R.ink, fontWeight: 800 }}>{R.label}</p><p>{s.res.why}</p></div>
-          <div><h5>ACTION FOR NORMAL BILLING</h5><p>{s.res.action}</p></div>
-          <div><h5>NEXT BILL IF NOTHING CHANGES</h5><p><b>{s.res.nextBill == null ? '—' : '~' + n0(s.res.nextBill) + ' kWh'}</b>{s.res.hqMonth ? ` vs HQ ${n0(s.res.hqMonth)} kWh` : ''}</p>{s.res.nextBill != null && s.res.hqMonth ? <p className={s.res.nextBill > s.res.hqMonth * 1.1 ? 'up' : 'ok'}>{s.res.nextBill > s.res.hqMonth ? `${n0(s.res.nextBill - s.res.hqMonth)} kWh above HQ` : 'within HQ'}</p> : null}</div>
-          {s.res.forecast && <div className="fc" style={{ background: s.res.forecastHigh ? '#fdf1f1' : undefined }}><b>App forecast vs actual bill — </b>{s.res.forecast}</div>}
+        <div className="av-tiles">
+          <div className="av-tile" style={{ background: R.bg, borderColor: R.ink + '44', borderLeft: `5px solid ${R.ink}` }}><span style={{ color: R.ink }}>RESULT OF VISITS</span><b className="t" style={{ color: R.ink }}>{R.label.split(' — ')[0]}</b><small>{s.res.why}</small></div>
+          <div className="av-tile"><span>USAGE vs HQ (per day)</span><b>{s.res.perDay == null ? '—' : n0(s.res.perDay)}<small style={{ fontSize: 13 }}> / {s.res.hqDay ? n0(s.res.hqDay) : '—'} kWh</small></b>
+            {s.res.latestPct != null ? <small className={s.res.latestPct > 0.1 ? 'up' : 'ok'} style={{ fontSize: 14 }}>{s.res.latestPct > 0 ? '+' : ''}{(100 * s.res.latestPct).toFixed(0)}% vs HQ</small> : <small>needs 2 visits</small>}<small>{s.res.span}</small></div>
+          <div className="av-tile"><span>NEXT BILL IF UNCHANGED</span><b>{s.res.nextBill == null ? '—' : '~' + n0(s.res.nextBill)}<small style={{ fontSize: 13 }}> kWh</small></b><small>HQ {s.res.hqMonth ? n0(s.res.hqMonth) + ' kWh' : 'not set'}</small>
+            {s.res.nextBill != null && s.res.hqMonth ? <small className={s.res.nextBill > s.res.hqMonth * 1.1 ? 'up' : 'ok'} style={{ fontSize: 13 }}>{s.res.nextBill > s.res.hqMonth ? `${n0(s.res.nextBill - s.res.hqMonth)} kWh above HQ` : 'within HQ'}</small> : null}</div>
+          <div className="av-tile" style={{ borderLeft: `5px solid ${R.action ? '#a32d2d' : '#0f6e56'}` }}><span>ACTION FOR NORMAL BILLING</span><b className="t">{SHORT[s.res.kind]}</b><small>{s.res.action}</small></div>
         </div>
+        {s.res.forecast && <div className="av-fc" style={{ background: s.res.forecastHigh ? '#fdf1f1' : undefined, borderLeftColor: s.res.forecastHigh ? '#a32d2d' : undefined }}><b>App forecast vs actual bill · </b>{s.res.forecast}</div>}
         {isOpen && <div className="av-wrap"><table>
           <thead><tr><th>#</th><th>Visit (PKT)</th><th>Visited by</th><th>Total</th><th>Peak</th><th>Off-peak</th><th>kWh since prev. (×{n2(s.r.mf)})</th><th>Hours</th><th>kWh/day</th><th>vs HQ/day</th><th>Follows bill</th><th>CP theft</th></tr></thead>
           <tbody>{s.visits.map((x, i) => <tr key={x.v.id}>
