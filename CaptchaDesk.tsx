@@ -14,6 +14,11 @@ type Slot = { row: DeskRow; status: SlotStatus; image?: string | null; attempt?:
 type Outcome = { saved: boolean; text: string };
 
 const AHEAD = 3, MAX_ATTEMPTS = 4, LOAD_LIMIT = 75e3, SOLVE_LIMIT = 75e3;
+// Each DISCO website keeps ONE valid CAPTCHA per browser session: loading a second CAPTCHA page cancels the first.
+// So per website only one site is at the CAPTCHA stage at a time; LESCO and the PITC sites (GEPCO, FESCO, MEPCO…)
+// have separate sessions and run side by side. The next CAPTCHA loads as soon as the previous bill is on screen.
+const website = (r: DeskRow) => r.disco === 'LESCO' ? 'LESCO' : 'PITC';
+const atCaptchaStage = (s: Slot) => s.status === 'loading' || s.status === 'captcha' || s.status === 'solving';
 const b64File = (b64: string, name: string) => { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new File([u], name, { type: 'application/pdf' }); };
 const post = (type: string, extra: Record<string, unknown>) => window.postMessage({ source: 'mg-app', type, ...extra }, location.origin);
 const newer = (v: string | null, min: string) => { if (!v) return false; const a = v.split('.').map(Number), b = min.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0); } return true; };
@@ -46,7 +51,7 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
   queueRef.current = queue; failedRef.current = failed; gridRef.current = grid; processRef.current = process;
   const put = (next: Slot[]) => { slotsRef.current = next; setSlots(next); };
   const patch = (id: string, p: Partial<Slot>) => put(slotsRef.current.map(s => s.row.site.id === id ? { ...s, ...p } : s));
-  const ready = newer(ext, '1.1.0');
+  const ready = newer(ext, '1.1.1');
 
   const inScope = (r: DeskRow) => !grid || r.site.grid === grid;
   const pending = queue.filter(r => inScope(r) && !failed[r.site.id]);
@@ -72,7 +77,8 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
     if (filling.current) return; filling.current = true;
     try {
       while (activeRef.current && slotsRef.current.length < AHEAD) {
-        const r = queueRef.current.find(x => (!gridRef.current || x.site.grid === gridRef.current) && !failedRef.current[x.site.id] && !taken.current.has(x.site.id) && !slotsRef.current.some(s => s.row.site.id === x.site.id));
+        const busy = new Set(slotsRef.current.filter(atCaptchaStage).map(s => website(s.row)));
+        const r = queueRef.current.find(x => !busy.has(website(x)) && (!gridRef.current || x.site.grid === gridRef.current) && !failedRef.current[x.site.id] && !taken.current.has(x.site.id) && !slotsRef.current.some(s => s.row.site.id === x.site.id));
         if (!r) break;
         taken.current.add(r.site.id);
         const { data, error } = await client.rpc('mg_claim_fetch', { p_site: r.site.id, p_month: month + '-01', p_operator: operator, p_name: operatorName || null });
@@ -98,6 +104,7 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
       } else if (m.type === 'mg-bill-status') {
         if (m.status === 'closed') finish(id, false, 'Bill tab was closed', false);
         else if (m.status === 'retry') patch(id, { note: m.text });
+        else if (m.status === 'accepted') { patch(id, { status: 'saving', since: Date.now() }); void fill(); }
       } else if (m.type === 'mg-bill-error') finish(id, false, m.error || 'Could not save the bill', true);
       else if (m.type === 'mg-bill') {
         patch(id, { status: 'saving', since: Date.now() });
@@ -118,6 +125,7 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
       for (const s of slotsRef.current) {
         if (s.status === 'loading' && now - s.since > LOAD_LIMIT) finish(s.row.site.id, false, 'Bill page did not load', true);
         else if (s.status === 'solving' && now - s.since > SOLVE_LIMIT) finish(s.row.site.id, false, 'No bill shown after the code (DISCO page error)', true);
+        else if (s.status === 'saving' && now - s.since > 180e3) finish(s.row.site.id, false, 'Bill shown but not saved within 3 minutes', true);
       }
     }, 5000);
     return () => clearInterval(t);
@@ -165,7 +173,7 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
 .mg-desk .dk-progress{background:linear-gradient(110deg,#5631a0,#8551ca);color:#fff;border-radius:10px;padding:12px 16px}.mg-desk .dk-track{height:9px;border-radius:8px;background:#ffffff45;overflow:hidden;margin-top:8px}.mg-desk .dk-track>div{height:100%;background:#fff}
 .mg-desk .dk-recent{display:flex;gap:6px;flex-wrap:wrap;font-size:12px}.mg-desk .dk-recent span{border-radius:6px;padding:3px 8px}.mg-desk .dk-recent .ok{background:#d9f5e3;color:#146534}.mg-desk .dk-recent .bad{background:#fee2e2;color:#a61b2b}
 @media(max-width:900px){.mg-desk .dk-card{grid-template-columns:1fr}.mg-desk .dk-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}`}</style>
-    {!ready && <div className="mg-bill-note warn">The CAPTCHA Desk needs MeterGuard Bill Fetch add-on <b>1.1.0</b> or later{ext ? <> (installed: {ext})</> : ''}. <a href="/meterguard-bill-fetch.zip" download>Download the new add-on</a>, unzip it over the old folder, then press the reload ↻ button on the add-on in <code>edge://extensions</code> and reload this page.</div>}
+    {!ready && <div className="mg-bill-note warn">The CAPTCHA Desk needs MeterGuard Bill Fetch add-on <b>1.1.1</b> or later{ext ? <> (installed: {ext})</> : ''}. <a href="/meterguard-bill-fetch.zip" download>Download the new add-on</a>, unzip it over the old folder, then press the reload ↻ button on the add-on in <code>edge://extensions</code> and reload this page.</div>}
     <div className="dk-top">
       {active ? <button type="button" className="primary" onClick={pause}><Pause size={16} /> Pause</button>
         : <button type="button" className="primary" disabled={!ready || !pending.length} onClick={start}><Play size={16} /> Start CAPTCHA Desk</button>}
@@ -198,9 +206,9 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
             <button type="button" className="photo-btn" onClick={skip}><SkipForward size={14} /> Skip</button>
           </div>
         </div>
-      </> : <div className="dk-wait">{slots.length ? 'Loading the next bill page…' : 'No sites left in this scope.'}</div>}
+      </> : <div className="dk-wait">{slots.some(atCaptchaStage) ? 'Loading the next CAPTCHA…' : slots.length ? 'Saving bills…' : 'No sites left in this scope.'}</div>}
     </div>}
-    {slots.length > 0 && <div className="dk-slots">{slots.map(s => <span key={s.row.site.id} className={s.status}>{s.row.site.site_code}: {({ loading: 'loading page', captcha: 'waiting for code', solving: 'opening bill', saving: 'saving bill' } as Record<SlotStatus, string>)[s.status]}</span>)}</div>}
+    {slots.length > 0 && <div className="dk-slots">{slots.map(s => <span key={s.row.site.id} className={s.status}>{s.row.site.site_code}: {({ loading: 'loading page', captcha: 'waiting for code', solving: 'checking code', saving: 'saving bill' } as Record<SlotStatus, string>)[s.status]}</span>)}</div>}
     {recent.length > 0 && <div className="dk-recent">{recent.map((r, i) => <span key={i} className={r.ok ? 'ok' : 'bad'} title={r.text}>{r.ok ? '✓' : '✗'} {r.code}{r.ok ? '' : ' — ' + r.text.slice(0, 50)}</span>)}</div>}
 
     <div className="dk-progress"><b>{month} bill PDFs — {grid || region}</b> · {savedRows.length} / {totalScope} saved ({pct.toFixed(1)}%)<div className="dk-track"><div style={{ width: pct + '%' }} /></div></div>

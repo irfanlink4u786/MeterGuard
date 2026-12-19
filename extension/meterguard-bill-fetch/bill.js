@@ -84,8 +84,9 @@
     chrome.runtime.onMessage.addListener(m => {
       if (m.type === 'mg-solve' && m.code) { cap.value = String(m.code).trim(); cap.dispatchEvent(new Event('input', { bubbles: true })); banner('code received — opening the bill…'); submit(); }
       if (m.type === 'mg-new-captcha') {
-        const img = findCaptchaImage(cap);
-        if (img && /^https?:/.test(img.src)) { const u = new URL(img.src); u.searchParams.set('mgr', String(Date.now())); img.src = u.href; setTimeout(send, 300); }
+        const img = findCaptchaImage(cap), btn = document.getElementById('refreshCaptcha');
+        if (btn && img) { btn.click(); setTimeout(send, 300); }
+        else if (img && /^https?:/.test(img.src)) { const u = new URL(img.src); u.searchParams.set('mgr', String(Date.now())); img.src = u.href; setTimeout(send, 300); }
         else { sessionStorage.setItem('mg-desk-fresh', '1'); location.reload(); }
       }
     });
@@ -129,7 +130,8 @@
   if (!billShown && visible(search) && job.ref) {
     const r = document.getElementById('rbSearchByList_0'); if (r) r.checked = true;
     search.value = job.ref;
-    const ru = document.getElementById('ruCodeTextBox'); if (ru) ru.value = (job.ru || 'U').toUpperCase() === 'R' ? 'R' : '';
+    const ru = document.getElementById('ruCodeTextBox'), isR = (job.ru || 'U').toUpperCase() === 'R';
+    if (ru) ru.value = ru.tagName === 'SELECT' ? (isR ? 'R' : 'U') : (isR ? 'R' : '');
     const cap = document.getElementById('captchaInput');
     if (/INVALID|NOT FOUND|NO RECORD/.test(text()) && sessionStorage.getItem('mg-tried') === job.ref) {
       banner('the DISCO says this reference was not found or the code was wrong. Retype the code, or close this tab to skip.', 'warn');
@@ -172,6 +174,8 @@
   }
 
   // 4. The bill is on screen: check it is this site's account, wait for images, then save it.
+  // CAPTCHA Desk: the code was accepted, so the next site's CAPTCHA can load now (the DISCO keeps one CAPTCHA per session).
+  if (job.desk) status('accepted', 'Code accepted — saving the bill…');
   const t = digits(text());
   const mine = (job.ref && t.includes(digits(job.ref))) || (job.consumer && t.includes(digits(job.consumer)));
   if (!mine) banner('this bill does not show the site\'s reference / customer ID — it is still sent to MeterGuard for review.', 'warn');
