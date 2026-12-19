@@ -53,7 +53,7 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
   queueRef.current = queue; failedRef.current = failed; gridRef.current = grid; processRef.current = process;
   const put = (next: Slot[]) => { slotsRef.current = next; setSlots(next); };
   const patch = (id: string, p: Partial<Slot>) => put(slotsRef.current.map(s => s.row.site.id === id ? { ...s, ...p } : s));
-  const ready = newer(ext, '1.1.1'), isolated = newer(ext, '1.2.0');
+  const ready = newer(ext, '1.1.1'), isolated = newer(ext, '1.2.1');
   const ahead = isolated ? 6 : 3, aheadRef = useRef(ahead), isolatedRef = useRef(isolated);
   aheadRef.current = ahead; isolatedRef.current = isolated;
 
@@ -218,7 +218,7 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
 @media(max-width:900px){.mg-desk .dk-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}`;
 
   const recentBox = recent.length > 0 && <div className="dk-recent">{recent.map((r, i) => <span key={i} className={r.ok ? 'ok' : 'bad'} title={r.text}>{r.ok ? '✓' : '✗'} {r.code}{r.ok ? '' : ' — ' + r.text.slice(0, 50)}</span>)}</div>;
-  const updateNote = !isolated && <div className="mg-bill-note warn">To see several CAPTCHAs at once, update the MeterGuard Bill Fetch add-on to <b>1.2.0</b>{ext ? <> (installed: {ext})</> : ''}: <a href="/meterguard-bill-fetch.zip" download>download it</a>, unzip over the old folder, press reload ↻ on the add-on in <code>edge://extensions</code> and reload this page. Until then one CAPTCHA per DISCO website is shown at a time.</div>;
+  const updateNote = !isolated && <div className="mg-bill-note warn">To see several CAPTCHAs at once, update the MeterGuard Bill Fetch add-on to <b>1.2.1</b>{ext ? <> (installed: {ext})</> : ''}: <a href="/meterguard-bill-fetch.zip" download>download it</a>, unzip over the old folder, press reload ↻ on the add-on in <code>edge://extensions</code> and reload this page. Until then one CAPTCHA per DISCO website is shown at a time.</div>;
 
   if (inline) return <div className="mg-desk">
     <style>{css}</style>

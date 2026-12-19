@@ -32,6 +32,7 @@
   const reply = await chrome.runtime.sendMessage({ type: 'mg-job?' }).catch(() => null);
   const job = reply && reply.job;
   if (!job) { manualOnly(); return; }
+  if (job.priming) return; // the add-on is only collecting this tab's own DISCO session cookie
 
   const visible = el => !!el && el.offsetParent !== null && !el.disabled;
   const status = (s, text) => chrome.runtime.sendMessage({ type: 'mg-page-status', status: s, text }).catch(() => {});

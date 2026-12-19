@@ -13,6 +13,16 @@ async function setJob(tabId, job) { const jobs = await getJobs(); if (job) jobs[
 // sets for that tab are kept for it alone. Every CAPTCHA is still read and typed by the operator.
 const DISCO_HOSTS = ['bill.pitc.com.pk', 'bill.lesco.gov.pk'];
 const DISCO_URLS = ['https://bill.pitc.com.pk/*', 'https://bill.lesco.gov.pk/*', 'https://bill.lesco.gov.pk:36269/*', 'https://bill.lesco.gov.pk:36260/*'];
+const LESCO_PRIME = 'https://bill.lesco.gov.pk:36269/Modules/CustomerBillN/CustomerMenu.asp';
+async function waitSession(tabId) {
+  for (let i = 0; i < 50; i++) {
+    await new Promise(r => setTimeout(r, 200));
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    if (!t) return;
+    const jar = (await getJars())[tabId] || {};
+    if (t.status === 'complete' && Object.keys(jar).some(k => /sess/i.test(k))) { await jarChain; await new Promise(r => setTimeout(r, 250)); return; }
+  }
+}
 async function getJars() { return (await chrome.storage.session.get('jars')).jars || {}; }
 let jarChain = Promise.resolve();
 const jarTask = fn => (jarChain = jarChain.then(fn).catch(() => {}));
@@ -42,7 +52,10 @@ chrome.webRequest.onHeadersReceived.addListener(d => {
       if (i < 1) continue;
       const name = first.slice(0, i).trim(), value = first.slice(i + 1).trim();
       const expired = /expires=([^;]+)/i.test(line) && Date.parse(line.match(/expires=([^;]+)/i)[1]) < Date.now();
-      if (!value || expired || /max-age=0/i.test(line)) delete jar[name]; else jar[name] = value;
+      if (!value || expired || /max-age=0/i.test(line)) { delete jar[name]; continue; }
+      // Classic ASP names its session cookie ASPSESSIONIDxxxx: keep only the newest one.
+      if (/^ASPSESSIONID/i.test(name)) for (const k of Object.keys(jar)) if (/^ASPSESSIONID/i.test(k)) delete jar[k];
+      jar[name] = value;
     }
     await chrome.storage.session.set({ jars }); await applyJar(d.tabId, jar);
   });
@@ -64,6 +77,12 @@ async function openJob(job) {
     tab = await chrome.tabs.create({ url: 'about:blank', active: false });
     await setJob(tab.id, { ...job, isolated: true });
     await isolateTab(tab.id);
+    // Prime the tab's own session first: load the DISCO page once and wait until its session cookie is in the
+    // tab's rule. Only then load the real page, so the page and its CAPTCHA picture share one session.
+    await setJob(tab.id, { ...job, isolated: true, priming: true });
+    await chrome.tabs.update(tab.id, { url: disco === 'LESCO' ? LESCO_PRIME : url });
+    await waitSession(tab.id);
+    await setJob(tab.id, { ...job, isolated: true });
     await chrome.tabs.update(tab.id, { url });
   } else {
     tab = await chrome.tabs.create({ url, active: true });
