@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { MasterSite } from './SiteMasterTypes';
 import type { ReconCycle, ReconReading, ReconSite } from './SiteRecon';
-import { RESULT, siteVisitResult, type ResultKind } from './AllVisits';
+import AllVisits, { RESULT, siteVisitResult, type ResultKind } from './AllVisits';
 
 // Grid Analysis — pick a grid (worst risk first) and see:
 //  • "What to fix early": a numbered plan, before this month's bill reading, with sites and kWh impact.
@@ -10,7 +10,7 @@ import { RESULT, siteVisitResult, type ResultKind } from './AllVisits';
 //  • Current month: each site's reading date this month, forecast bill (visit rate, else last bill) vs HQ,
 //    and the sites to fix BEFORE they are read — the damage is done once the DISCO reads the meter.
 //  • Visited findings: what the field visits found (same results as Site Investigation → All visits).
-// HQ = HQ locked criteria (mg_master_hq_locked_criteria), else the site's monthly limit. Billed units: DISCO
+// HQ = the site's approved HQ (meter_sites.monthly_limit), else HQ locked criteria (mg_master_hq_locked_criteria). Billed units: DISCO
 // bill saved in MeterGuard (meter_billing_cycles), else the HQ billing history (mg_hq_billing_history).
 
 type Site = ReconSite & { site_name?: string | null };
@@ -31,7 +31,7 @@ const dLabel = (t: number) => new Date(t).toLocaleDateString('en-GB', { day: '2-
 const ACTION: ResultKind[] = ['theft', 'disco', 'high', 'meter', 'need2'];
 
 type SiteRow = {
-  s: Site; grid: string; co: string; sup: string; hq: number | null; billed: number | null; billedMonth: string | null; suspect: boolean;
+  s: Site; grid: string; co: string; gtl: string; mf: number; sup: string; hq: number | null; billed: number | null; billedMonth: string | null; suspect: boolean;
   months: Record<string, number>; aboveMonths: number; billedMonths: number;
   visits: number; lastVisit: number | null; visitsThisMonth: number; res: Res | null; noRef: boolean; pdfMissing: boolean;
   readAt: number | null; readDone: boolean; forecast: number | null; basis: string; fExcess: number; atRisk: boolean;
@@ -60,7 +60,6 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
   const [sFilter, setSFilter] = useState<'all' | 'above' | 'chronic'>('above');
   const [sSort, setSSort] = useState<'excess' | 'months' | 'trend' | 'site'>('excess');
   const [sShown, setSShown] = useState(50);
-  const [found, setFound] = useState<'all' | ResultKind>('all');
 
   const now = Date.now();
   const pkNow = new Date(now + 5 * 3600e3);
@@ -94,7 +93,7 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
       const m = master.get(s.site_code), id = String(s.id);
       const cs = (cBy.get(id) || []).slice().sort((a, b) => b.billing_month.localeCompare(a.billing_month));
       const ml = s.monthly_limit != null && Number(s.monthly_limit) > 0 ? Number(s.monthly_limit) : null;
-      const hq = locked[s.site_code] ?? ml;
+      const hq = ml ?? locked[s.site_code] ?? null; // site's approved HQ first (same as Site Investigation), else HQ locked criteria
       // monthly billed kWh by DISCO bill month: the HQ history labels a bill one month earlier (its Sep = the Oct bill),
       // so it is moved forward a month; DISCO bills saved in MeterGuard take priority.
       const mm: Record<string, number> = {};
@@ -119,7 +118,7 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
       const basis = recent ? `visit rate ${n0(res!.perDay)} kWh/day` : billed != null && !suspect ? `last bill (${mLabel(lastKey!)})` : '—';
       const fExcess = forecast != null && hq ? Math.max(0, forecast - hq) : 0;
       return {
-        s, grid: s.grid || m?.grid || 'No grid', co: (m?.cluster_owner || s.cluster_owner || '').trim() || '—', sup: (s.security_supervisor || '').trim() || '-',
+        s, grid: s.grid || m?.grid || 'No grid', co: (m?.cluster_owner || s.cluster_owner || '').trim() || '—', gtl: m?.ms_gtl || '—', mf, sup: (s.security_supervisor || '').trim() || '-',
         hq, billed, billedMonth: lastKey, suspect, months: mm, aboveMonths: inWin.filter(k => hq && mm[k] > hq * 1.1).length, billedMonths: inWin.length,
         visits: vs.length, lastVisit, visitsThisMonth: vs.filter(v => new Date(Date.parse(v.reading_at) + 5 * 3600e3).toISOString().slice(0, 7) === curKey).length,
         res, noRef: !ref.has(id), pdfMissing: !!cs[0] && !cs[0].bill_pdf_path,
@@ -192,7 +191,6 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
   const visited = S.filter(x => x.res);
   const rc = (k: ResultKind) => visited.filter(x => x.res!.kind === k);
   const recoverOf = (x: SiteRow) => x.res && ['theft', 'disco', 'high'].includes(x.res.kind) && x.res.nextBill != null && x.res.hqMonth ? Math.max(0, x.res.nextBill - x.res.hqMonth) : 0;
-  const foundList = visited.filter(x => found === 'all' || x.res!.kind === found).sort((a, b) => RESULT[a.res!.kind].order - RESULT[b.res!.kind].order || recoverOf(b) - recoverOf(a));
 
   // ---------- improvement plan (what to fix early)
   const plan = useMemo(() => {
@@ -238,6 +236,7 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
 .ga th.t,.ga td.t{text-align:left}.ga .r{color:#a32d2d;font-weight:700}.ga .g{color:#0f6e56;font-weight:700}.ga .m{color:#94a3a8}.ga .chip{display:inline-block;border-radius:12px;padding:2px 8px;font-size:11.5px;font-weight:700}
 .ga .ga-bars{display:flex;align-items:end;gap:6px;height:180px;border-bottom:1px solid #d8e7e2;padding-top:18px}.ga .ga-bars>div{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:end;height:100%;position:relative}.ga .ga-bars .c{width:62%;border-radius:6px 6px 0 0}.ga .ga-bars .h{position:absolute;left:6%;right:6%;border-top:3px dashed #0f3d33}.ga .ga-bars em{font-style:normal;font-size:10px;font-weight:700;white-space:nowrap}.ga .ga-bars small{font-size:11px;color:#40585a;margin-top:3px}
 .ga .heat td{text-align:center;font-weight:700;font-size:12px}.ga .rk{display:flex;gap:8px;flex-wrap:wrap}.ga .rk button{font:inherit;text-align:left;border:1px solid transparent;border-left:5px solid;border-radius:12px;padding:8px 12px;cursor:pointer;display:grid;gap:1px;min-width:130px}.ga .rk button.on{box-shadow:0 0 0 2px #10231f55}.ga .rk span{font-size:10.5px;font-weight:800}.ga .rk b{font-size:22px}
+.ga .av th,.ga .av td{text-align:left;font-variant-numeric:tabular-nums}.ga .av td{padding:7px 9px;border-top:1px solid #eef3f1}.ga .av th{background:#fafcfb;padding:7px 9px}
 @media(max-width:1000px){.ga .ga-two{grid-template-columns:1fr}.ga .ga-plan li{grid-template-columns:34px 1fr}.ga .ga-plan .imp{grid-column:2;text-align:left}}`}</style>
 
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'end', gap: 10, flexWrap: 'wrap' }}>
@@ -348,21 +347,7 @@ export default function GridAnalysis({ client, region, sites, readings, cycles, 
         </div>
       </>}
 
-      {tab === 'found' && <>
-        <div className="rk">
-          <button type="button" className={found === 'all' ? 'on' : ''} style={{ background: '#f4f7f6', borderLeftColor: '#0f3d33' }} onClick={() => setFound('all')}><span style={{ color: '#0f3d33' }}>VISITED SITES</span><b>{visited.length}</b><small>{pc(visited.length, S.length)}% of {S.length} · {G.never} never</small></button>
-          {(Object.keys(RESULT) as ResultKind[]).sort((a, b) => RESULT[a].order - RESULT[b].order).map(k => { const xs = rc(k), kwh = xs.reduce((t, x) => t + recoverOf(x), 0);
-            return <button type="button" key={k} disabled={!xs.length} className={found === k ? 'on' : ''} style={{ background: RESULT[k].bg, borderLeftColor: RESULT[k].ink, opacity: xs.length ? 1 : .45 }} onClick={() => setFound(found === k ? 'all' : k)}>
-              <span style={{ color: RESULT[k].ink }}>{RESULT[k].label.split(' — ')[0].toUpperCase()}</span><b>{xs.length}</b><small>{kwh ? `~${n0(kwh)} kWh/month` : ' '}</small></button>; })}
-        </div>
-        <div className="ga-card"><h3>WHAT THE VISITS FOUND · GRID {G.grid}</h3>
-          <div className="ga-tw"><table><thead><tr><th className="t">Site</th><th className="t">CO</th><th className="t">Supervisor</th><th>Visits</th><th className="t">Last visit</th><th className="t">Result</th><th>Usage / HQ per day</th><th>vs HQ</th><th>kWh/month to recover</th><th className="t">Action for normal billing</th></tr></thead>
-            <tbody>{foundList.map(x => { const r = x.res!; return <tr key={x.s.id}><td className="t"><b>{x.s.site_code}</b></td><td className="t">{x.co}</td><td className={'t' + (x.sup === '-' ? ' m' : '')}>{x.sup}</td><td>{x.visits}</td><td className="t">{x.lastVisit ? dLabel(x.lastVisit) : '—'}</td>
-              <td className="t"><span className="chip" style={{ background: RESULT[r.kind].bg, color: RESULT[r.kind].ink }}>{RESULT[r.kind].label.split(' — ')[0]}</span></td>
-              <td>{r.perDay == null ? '—' : `${n0(r.perDay)} / ${r.hqDay ? n0(r.hqDay) : '—'}`}</td><td className={r.latestPct != null && r.latestPct > 0.1 ? 'r' : 'g'}>{r.latestPct == null ? '—' : `${r.latestPct > 0 ? '+' : ''}${Math.round(100 * r.latestPct)}%`}</td>
-              <td>{recoverOf(x) ? n0(recoverOf(x)) : '—'}</td><td className="t" style={{ whiteSpace: 'normal', minWidth: 280, fontSize: 12 }}>{r.action}</td></tr>; })}</tbody></table></div>
-        </div>
-      </>}
+      {tab === 'found' && <AllVisits key={'av' + G.grid} rows={S.map(x => ({ site: x.s, co: x.co, gtl: x.gtl, mf: x.mf, hq: x.hq }))} readings={readings} cycles={cycles} regionName={`${region}_${G.grid}`} />}
     </>}
   </section>;
 }

@@ -81,7 +81,7 @@ type SiteVisits = {
 };
 
 export default function AllVisits({ rows, readings, cycles, onEvidence, regionName }: {
-  rows: VisitRow[]; readings: ReconReading[]; cycles: ReconCycle[]; onEvidence: (siteId: string) => void; regionName: string;
+  rows: VisitRow[]; readings: ReconReading[]; cycles: ReconCycle[]; onEvidence?: (siteId: string) => void; regionName: string;
 }) {
   const [month, setMonth] = useState('all');
   const [repeatOnly, setRepeatOnly] = useState(false);
@@ -225,7 +225,7 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
           <span className={'av-chip ' + (s.bill ? (billOld ? 'old' : 'bill') : 'old')}>{s.bill ? `Bill ${monthLabel(s.bill.billing_month.slice(0, 7))} read ${day(s.bill.reading_date!)}${billOld ? ' — old' : ''} · ${s.afterBill} visit${s.afterBill === 1 ? '' : 's'} after${s.beforeBill ? `, ${s.beforeBill} before` : ''}` : 'No bill in MeterGuard — visits compared with each other'}</span>
           <span className="grow" />
           <span style={{ fontSize: 12, color: '#55707a' }}>Last visit {day(new Date(s.last).toISOString())}</span>
-          <button type="button" className="recon-evidence" onClick={e => { e.stopPropagation(); onEvidence(id); }}>View evidence</button>
+          {onEvidence && <button type="button" className="recon-evidence" onClick={e => { e.stopPropagation(); onEvidence(id); }}>View evidence</button>}
         </header>
         <div className="av-tiles">
           <div className="av-tile" style={{ background: R.bg, borderColor: R.ink + '44', borderLeft: `5px solid ${R.ink}` }}><span style={{ color: R.ink }}>RESULT OF VISITS</span><b className="t" style={{ color: R.ink }}>{R.label.split(' — ')[0]}</b><small>{s.res.why}</small></div>
