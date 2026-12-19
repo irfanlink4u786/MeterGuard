@@ -256,3 +256,18 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
     {shownList.length > shown && <button type="button" className="recon-export" onClick={() => setShown(n => n + 40)}>Show more sites ({shownList.length - shown} left)</button>}
   </div>;
 }
+
+// Same result as the All visits card, for one site — used by Grid analysis.
+export function siteVisitResult(r: VisitRow, visits: ReconReading[], bills: ReconCycle[]) {
+  const vs = visits.filter(v => !String(v.id).startsWith('bill-')).sort((a, b) => Date.parse(a.reading_at) - Date.parse(b.reading_at)) as Visit[];
+  if (!vs.length) return null;
+  const analysed = vs.map((v, i) => {
+    const prev = i > 0 ? vs[i - 1] : null;
+    const hours = prev ? (Date.parse(v.reading_at) - Date.parse(prev.reading_at)) / H : null;
+    const used = prev && v.total_register != null && prev.total_register != null ? (Number(v.total_register) - Number(prev.total_register)) * r.mf : null;
+    const perDay = used != null && hours && hours > 0 ? used / hours * 24 : null;
+    const vsHq = perDay != null && r.hq ? perDay / (r.hq / 30) - 1 : null;
+    return { v, used, hours, perDay, vsHq };
+  });
+  return judge(r, analysed, bills.filter(b => b.reading_date), vs);
+}
