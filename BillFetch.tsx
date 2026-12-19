@@ -241,6 +241,12 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows]);
 
+  /** Every fetched bill is also downloaded to the computer (browser Downloads folder) as Bill_<site>_<month>.pdf. */
+  function saveCopy(code: string, file: File, month?: string) {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(file);
+    a.download = `Bill_${code}_${month ?? 'latest'}.pdf`; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
   /** CAPTCHA Desk: save one fetched bill and report whether it counts as saved for this month. */
   const rowsRef = useRef(rows); rowsRef.current = rows;
   async function deskProcess(d: { site: BillSite }, file: File) {
@@ -249,6 +255,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     outcome.current[r.site.id] = { status: 'pending', text: '' };
     await handle(r, file);
     const o = outcome.current[r.site.id];
+    saveCopy(r.site.site_code, file, o.month);
     if (o.status === 'saved') return { saved: true, text: o.text };
     if (o.status === 'same') return { saved: false, text: 'DISCO still shows the previous bill — new bill not issued yet' };
     return { saved: false, text: o.text || 'Bill not saved' };
@@ -293,7 +300,8 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       } else if (m.type === 'mg-bill-error') { setRow(r.site.id, { status: 'error', text: m.error || 'Could not save the bill' }); quickEnd(true); }
       else if (m.type === 'mg-bill') {
         quickEnd(false);
-        void handle(r, b64File(m.pdf, `Bill_${r.site.site_code}.pdf`));
+        const f = b64File(m.pdf, `Bill_${r.site.site_code}.pdf`);
+        void handle(r, f).finally(() => saveCopy(r.site.site_code, f, outcome.current[r.site.id]?.month));
       }
     };
     window.addEventListener('message', on);
@@ -349,7 +357,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       <div style={{display:'flex',gap:8,alignItems:'center',marginTop:10}}><button type="button" disabled={coveragePage<=1} onClick={()=>setCoveragePage(p=>p-1)}>Previous</button><span>{filtered.length} sites · Page {coveragePage} / {Math.max(1,Math.ceil(filtered.length/100))}</span><button type="button" disabled={coveragePage*100>=filtered.length} onClick={()=>setCoveragePage(p=>p+1)}>Next</button></div>
     </>:<>
     <div className="mg-section-title"><Globe size={20} /> Fetch Latest Bills from the DISCO website — {region}</div>
-    <p>Press <b>Fetch</b> on a site. Its CAPTCHA picture pops up here; type the code and press Enter. The bill is then saved to MeterGuard by itself (reading, units and 12-month history). Saved PDFs move to Saved Bills automatically; reading extraction does not block PDF coverage. If a bill page is open but nothing happens, press the green <b>⚡ Save this bill to MeterGuard</b> button at the bottom-right of the bill — keep this page open in another tab.</p>
+    <p>Press <b>Fetch</b> on a site. Its CAPTCHA picture pops up here; type the code and press Enter. The bill is then saved to MeterGuard by itself (reading, units and 12-month history) and a copy of the PDF downloads to your computer. Saved PDFs move to Saved Bills automatically; reading extraction does not block PDF coverage. If a bill page is open but nothing happens, press the green <b>⚡ Save this bill to MeterGuard</b> button at the bottom-right of the bill — keep this page open in another tab.</p>
     {!ext && <div className="mg-bill-note warn mg-fetch-install"><PlugZap size={18} /><div><b>Install the MeterGuard Bill Fetch add-on once (Chrome or Edge).</b>
       <ol><li><a href={EXT_ZIP} download>Download the add-on</a> and unzip it (Extract All) to a folder you keep. The folder you pick in step 3 must contain <code>manifest.json</code>.</li>
         <li>Open <code>chrome://extensions</code> (Edge: <code>edge://extensions</code>) and turn on <b>Developer mode</b>.</li>
