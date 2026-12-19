@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { ReconCycle, ReconReading, ReconSite } from './SiteRecon';
+import { compareBills } from './ForecastActual';
 
 // All Visits — every field visit kept and analysed, whether the site's bill is old, new or missing.
 // Sites with the most visits come first. Each visit is compared with the visit before it (kWh used × MF,
@@ -16,9 +17,62 @@ const monthLabel = (k: string) => new Date(k + '-01T00:00:00Z').toLocaleDateStri
 const stamp = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Karachi' });
 const day = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'Asia/Karachi' });
 
+// What the visits found, why, and what to do so the site is billed normally (at or near its HQ).
+export type ResultKind = 'theft' | 'disco' | 'high' | 'meter' | 'need2' | 'improved' | 'normal';
+export const RESULT: Record<ResultKind, { label: string; bg: string; ink: string; action: boolean; order: number }> = {
+  theft: { label: 'CP theft — remove illegal load', bg: '#fdecec', ink: '#a32d2d', action: true, order: 0 },
+  disco: { label: 'Bill higher than meter — DISCO', bg: '#fdf1e3', ink: '#9a5b00', action: true, order: 1 },
+  high: { label: 'Above HQ — find the extra load', bg: '#fdeef3', ink: '#9b2459', action: true, order: 2 },
+  meter: { label: 'Reading problem — recheck meter', bg: '#eef0fb', ink: '#3b3f8f', action: true, order: 3 },
+  need2: { label: 'One visit only — 2nd visit needed', bg: '#f3ecfb', ink: '#5b3aa0', action: true, order: 4 },
+  improved: { label: 'Improved after visit — monitor', bg: '#e8f3fd', ink: '#185fa5', action: false, order: 5 },
+  normal: { label: 'Normal — within HQ', bg: '#e7f6ef', ink: '#0f6e56', action: false, order: 6 },
+};
+type Result = { kind: ResultKind; why: string; action: string; nextBill: number | null; hqMonth: number | null; latestPct: number | null; forecast: string | null; forecastHigh: boolean };
+
+export function judge(r: VisitRow, analysed: { v: Visit; used: number | null; hours: number | null; perDay: number | null; vsHq: number | null }[], cycles: ReconCycle[], reads: ReconReading[]): Result {
+  const hqDay = r.hq ? r.hq / 30 : null, hqMonth = r.hq ?? null;
+  const valid = analysed.filter(x => x.perDay != null && x.perDay >= 0 && (x.hours ?? 0) >= 12);
+  const latest = valid[valid.length - 1] || null;
+  const last = analysed[analysed.length - 1];
+  const theftNow = !!last?.v.cp_theft_observed;
+  const theftDay = theftNow ? day(last.v.reading_at) : null;
+  const lastNeg = analysed.slice(-2).some(x => x.used != null && x.used < 0);
+  const nextBill = latest?.perDay != null ? latest.perDay * 30 : null;
+  const latestPct = latest?.vsHq ?? null;
+  // Latest bill compared with the metered rate
+  const bills = cycles.filter(c => String(c.site_id) === String(r.site.id) && c.last_billed_kwh != null && c.reading_date).sort((a, b) => Date.parse(b.reading_date!) - Date.parse(a.reading_date!));
+  const bill = bills[0] || null, billed = bill ? Number(bill.last_billed_kwh) : null;
+  // App forecast vs actual bill (latest comparison, if a new bill came after visits)
+  let forecast: string | null = null, forecastHigh = false, forecastDisco = false;
+  try {
+    const cmp = compareBills(r, cycles, reads);
+    const c = cmp[cmp.length - 1];
+    if (c && c.pct != null) {
+      const main = c.causes.find(x => x.kind !== 'info') || c.causes[0];
+      forecast = `${c.next.billing_month.slice(0, 7)} bill: forecast ${n0(c.forecast)} kWh, billed ${n0(c.billed ?? c.metered)} kWh (${c.pct > 0 ? '+' : ''}${(100 * c.pct).toFixed(0)}%)${main ? ' — ' + main.text : ''}`;
+      forecastHigh = c.verdict === 'high';
+      forecastDisco = c.causes.some(x => x.kind === 'disco' || x.kind === 'reading');
+    }
+  } catch { /* comparison unavailable */ }
+  const rateTxt = latest ? `${n0(latest.perDay)} kWh/day over ${latest.hours! >= 48 ? (latest.hours! / 24).toFixed(1) + ' days' : latest.hours!.toFixed(0) + ' h'} (to ${day(latest.v.reading_at)})` : '';
+  const hqTxt = hqDay ? ` vs HQ ${n0(hqDay)} kWh/day` : ' (no HQ set)';
+  const pctTxt = latestPct != null ? ` = ${latestPct > 0 ? '+' : ''}${(100 * latestPct).toFixed(0)}%` : '';
+  const base = { nextBill, hqMonth, latestPct, forecast, forecastHigh };
+
+  if (lastNeg) return { ...base, kind: 'meter', why: 'The total register is LOWER than the previous visit — a misread, wrong photo, meter change or MF issue.', action: 'Recheck the register photo; if correct, record a meter change / MF and take a fresh reading.' };
+  if (!latest) return { ...base, kind: 'need2', why: analysed.length === 1 ? 'Only one visit — usage cannot be measured from a single reading.' : 'Visits are too close together (under 12 h) to measure usage.', action: 'Visit again at least 1 day later (ideally 7 days) and capture all three registers.' };
+  if (theftNow && (latestPct == null || latestPct > 0.1)) return { ...base, kind: 'theft', why: `CP theft marked "Yes" on ${theftDay}; usage ${rateTxt}${hqTxt}${pctTxt}.`, action: 'Remove the illegal connection with the CO and security supervisor, photograph the meter before/after, then re-visit in 7 days — usage must fall to HQ.' };
+  if (forecastDisco || (billed != null && latest.perDay != null && (latest.hours ?? 0) >= 72 && billed > latest.perDay * 30 * 1.15 && billed - latest.perDay * 30 >= 300)) return { ...base, kind: 'disco', why: forecastDisco ? 'The DISCO bill is higher than the units the meter actually advanced.' : `Last bill ${n0(billed)} kWh is above the metered usage of ~${n0(latest.perDay! * 30)} kWh/month (${rateTxt}).`, action: 'Raise a billing correction with the DISCO (detection / estimated units / adjustment) with our visit readings and photos as proof.' };
+  if (latestPct != null && latestPct > 0.1) return { ...base, kind: 'high', why: `Usage ${rateTxt}${hqTxt}${pctTxt}; no CP theft marked.`, action: 'Check for extra load (ACs, new equipment, tenant), DG/CP changeover and hidden wiring. If no reason, treat as suspected theft and re-visit with the security supervisor.' };
+  const earlierHigh = valid.slice(0, -1).some(x => (x.vsHq ?? 0) > 0.1);
+  if (earlierHigh) return { ...base, kind: 'improved', why: `Usage was above HQ earlier and is now ${rateTxt}${hqTxt}${pctTxt}.`, action: 'Keep monitoring: one more visit before the next bill to confirm the next bill comes at HQ.' };
+  return { ...base, kind: 'normal', why: `Usage ${rateTxt}${hqTxt}${pctTxt}.`, action: theftNow ? 'Theft marked but usage is within HQ — confirm the connection is removed.' : 'No action — confirm with the next DISCO bill.' };
+}
+
 type SiteVisits = {
   r: VisitRow; visits: { v: Visit; used: number | null; hours: number | null; perDay: number | null; vsHq: number | null; bill: ReconCycle | null; afterBillDays: number | null }[];
-  all: number; months: [string, number][]; last: number; bill: ReconCycle | null; beforeBill: number; afterBill: number;
+  all: number; months: [string, number][]; last: number; bill: ReconCycle | null; beforeBill: number; afterBill: number; res: Result;
 };
 
 export default function AllVisits({ rows, readings, cycles, onEvidence, regionName }: {
@@ -28,6 +82,7 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
   const [repeatOnly, setRepeatOnly] = useState(false);
   const [shown, setShown] = useState(40);
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [result, setResult] = useState<'all' | 'action' | ResultKind>('all');
 
   // Every real field visit (synthetic bill rows excluded), oldest first per site.
   const bySite = useMemo(() => {
@@ -75,12 +130,14 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
         last: Date.parse(allV[allV.length - 1].reading_at), bill,
         beforeBill: billAt == null ? 0 : allV.filter(v => Date.parse(v.reading_at) < billAt).length,
         afterBill: billAt == null ? allV.length : allV.filter(v => Date.parse(v.reading_at) >= billAt).length,
+        res: judge(r, analysed, bills, allV),
       });
     }
     return out.filter(s => !repeatOnly || s.visits.length > 1)
       .sort((a, b) => b.visits.length - a.visits.length || b.all - a.all || b.last - a.last);
   }, [rows, bySite, billsBySite, month, repeatOnly]);
 
+  const shownList = list.filter(s => result === 'all' || (result === 'action' ? RESULT[s.res.kind].action : s.res.kind === result));
   const nowKey = monthKey(new Date().toISOString());
   const prevKey = (() => { const d = new Date(nowKey + '-01T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() - 1); return d.toISOString().slice(0, 7); })();
   const totalVisits = list.reduce((s, x) => s + x.visits.length, 0);
@@ -94,17 +151,21 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
     { label: `${monthLabel(prevKey).toUpperCase()} & ${monthLabel(nowKey).toUpperCase()}`, value: n0(bothMonths), sub: 'sites visited in both months', c: ['#fdf1e3', '#9a5b00'] },
     { label: 'BILL OLD OR MISSING', value: n0(noNewBill), sub: 'visits still counted — rate from visit to visit', c: ['#fdecec', '#a32d2d'] },
   ];
+  const rc = (k: ResultKind) => list.filter(s => s.res.kind === k).length;
+  const needAction = list.filter(s => RESULT[s.res.kind].action).length;
+  const excess = list.reduce((t, s) => t + (RESULT[s.res.kind].action && s.res.nextBill != null && s.res.hqMonth ? Math.max(0, s.res.nextBill - s.res.hqMonth) : 0), 0);
 
   function exportCsv() {
     const esc = (v: unknown) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-    const head = ['Site', 'Sub-region', 'Grid', 'CO', 'Supervisor', 'Visits (all)', 'Visit no.', 'Visit date & time (PKT)', 'Visited by', 'Mobile', 'Total register', 'Peak', 'Off-peak', 'MF', 'kWh since previous visit', 'Hours since previous visit', 'kWh per day', 'HQ kWh per day', 'vs HQ %', 'Follows bill month', 'Bill read on', 'Days after bill', 'CP theft', 'Source'];
+    const head = ['Site', 'Sub-region', 'Grid', 'CO', 'Supervisor', 'Visits (all)', 'Visit no.', 'Visit date & time (PKT)', 'Visited by', 'Mobile', 'Total register', 'Peak', 'Off-peak', 'MF', 'kWh since previous visit', 'Hours since previous visit', 'kWh per day', 'HQ kWh per day', 'vs HQ %', 'Follows bill month', 'Bill read on', 'Days after bill', 'CP theft', 'Source', 'Result', 'Why', 'Action for normal billing', 'Next bill if unchanged kWh', 'HQ kWh', 'Forecast vs actual'];
     const lines = [head.join(',')];
-    for (const s of list) s.visits.forEach((x, i) => lines.push([
+    for (const s of shownList) s.visits.forEach((x, i) => lines.push([
       s.r.site.site_code, s.r.site.sub_region, s.r.site.grid, s.r.co, s.r.site.security_supervisor || '-', s.all, i + 1, stamp(x.v.reading_at), x.v.submitter_name, x.v.submitter_mobile,
       x.v.total_register, x.v.peak, x.v.off_peak, s.r.mf, x.used == null ? '' : Math.round(x.used), x.hours == null ? '' : x.hours.toFixed(1),
       x.perDay == null ? '' : x.perDay.toFixed(1), s.r.hq ? (s.r.hq / 30).toFixed(1) : '', x.vsHq == null ? '' : (100 * x.vsHq).toFixed(1),
       x.bill ? x.bill.billing_month.slice(0, 7) : 'before first bill', x.bill ? stamp(x.bill.reading_date!) : '', x.afterBillDays == null ? '' : x.afterBillDays.toFixed(1),
       x.v.cp_theft_observed == null ? '' : x.v.cp_theft_observed ? 'Yes' : 'No', x.v.submission_source || '',
+      RESULT[s.res.kind].label, s.res.why, s.res.action, s.res.nextBill == null ? '' : Math.round(s.res.nextBill), s.res.hqMonth ?? '', s.res.forecast || '',
     ].map(esc).join(',')));
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv' }));
     a.download = `MeterGuard_All_Visits_${regionName}_${month}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
@@ -113,7 +174,9 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
   return <div className="av">
     <style>{`.av{display:grid;gap:12px}.av .av-tools{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.av .av-tools label{display:grid;gap:4px;font-size:11px;font-weight:700;color:#33504a}
 .av .av-tools select{min-height:38px;padding:6px 10px;border-radius:9px;border:1px solid #cfe0db}.av .av-tools .chk{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;min-height:38px}
-.av .av-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}.av .av-kpis>div{border-radius:14px;padding:12px 14px;display:grid;gap:3px}.av .av-kpis span{font-size:11px;font-weight:800;letter-spacing:.04em}.av .av-kpis b{font-size:26px;color:#10231f;font-variant-numeric:tabular-nums}.av .av-kpis small{font-size:12px;color:#40585a}
+.av .av-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}.av .av-act{cursor:pointer;border:2px solid #a32d2d !important;text-align:left;font:inherit}.av .av-act.on{box-shadow:0 0 0 3px #f3b9b9}
+.av .av-res{display:flex;gap:6px;flex-wrap:wrap}.av .av-res button{border:1px solid #d8e7e2;border-radius:18px;padding:5px 11px;font-size:12.5px;cursor:pointer;background:#fff}.av .av-res button.on{outline:2px solid #10231f}
+.av .av-out{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.3fr) minmax(0,.8fr);gap:10px;padding:10px 14px;border-top:1px solid #e3ece9}.av .av-out h5{margin:0 0 3px;font-size:10.5px;letter-spacing:.05em;color:#55707a}.av .av-out p{margin:0;font-size:13px;line-height:1.45}.av .av-out .fc{grid-column:1/-1;font-size:12.5px;background:#f6f8fb;border-radius:9px;padding:7px 10px}@media(max-width:900px){.av .av-out{grid-template-columns:1fr}}.av .av-kpis>div{border-radius:14px;padding:12px 14px;display:grid;gap:3px}.av .av-kpis span{font-size:11px;font-weight:800;letter-spacing:.04em}.av .av-kpis b{font-size:26px;color:#10231f;font-variant-numeric:tabular-nums}.av .av-kpis small{font-size:12px;color:#40585a}
 .av .av-card{border:1px solid #d8e7e2;border-radius:14px;background:#fff;overflow:hidden}.av .av-card header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 14px;background:#f5faf8;cursor:pointer}
 .av .av-card header b.site{font-size:18px}.av .av-badge{background:#0f6e56;color:#fff;border-radius:20px;padding:3px 10px;font-size:12px;font-weight:800}.av .av-badge.many{background:#5b3aa0}
 .av .av-chip{background:#eef3f2;border-radius:16px;padding:3px 9px;font-size:12px;color:#33504a}.av .av-chip.bill{background:#e8f3fd;color:#185fa5}.av .av-chip.old{background:#fdecec;color:#a32d2d}
@@ -125,10 +188,15 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
       <label className="chk"><input type="checkbox" checked={repeatOnly} onChange={e => setRepeatOnly(e.target.checked)} /> Visited 2+ times only</label>
       <button type="button" className="recon-export" onClick={exportCsv}>Export all visits</button>
     </div>
-    <div className="av-kpis">{kpis.map(k => <div key={k.label} style={{ background: k.c[0] }}><span style={{ color: k.c[1] }}>{k.label}</span><b>{k.value}</b><small>{k.sub}</small></div>)}</div>
+    <div className="av-kpis">{kpis.map(k => <div key={k.label} style={{ background: k.c[0] }}><span style={{ color: k.c[1] }}>{k.label}</span><b>{k.value}</b><small>{k.sub}</small></div>)}
+      <button type="button" className={'av-act' + (result === 'action' ? ' on' : '')} style={{ background: '#fff5f5', borderRadius: 14, padding: '12px 14px', display: 'grid', gap: 3 }} onClick={() => setResult(result === 'action' ? 'all' : 'action')}>
+        <span style={{ color: '#a32d2d', fontSize: 11, fontWeight: 800, letterSpacing: '.04em' }}>ACTION FOR NORMAL BILLING</span><b style={{ fontSize: 26, color: '#10231f' }}>{n0(needAction)}</b>
+        <small style={{ fontSize: 12, color: '#40585a' }}>theft {rc('theft')} · DISCO {rc('disco')} · above HQ {rc('high')} · 2nd visit {rc('need2')}{rc('meter') ? ` · reading ${rc('meter')}` : ''}{excess ? ` · ~${n0(excess)} kWh/month above HQ to recover` : ''}</small>
+      </button></div>
+    <div className="av-res"><button type="button" className={result === 'all' ? 'on' : ''} onClick={() => setResult('all')}>All results <b>{n0(list.length)}</b></button>{(Object.keys(RESULT) as ResultKind[]).sort((a, b) => RESULT[a].order - RESULT[b].order).filter(k => rc(k)).map(k => <button type="button" key={k} className={result === k ? 'on' : ''} style={{ background: RESULT[k].bg, color: RESULT[k].ink }} onClick={() => setResult(result === k ? 'all' : k)}>{RESULT[k].label} <b>{rc(k)}</b></button>)}</div>
     {!list.length && <p>No field visits recorded{month === 'all' ? '' : ' in ' + monthLabel(month)} for this selection.</p>}
-    {list.slice(0, shown).map(s => {
-      const id = String(s.r.site.id), isOpen = open[id] ?? s === list[0];
+    {shownList.slice(0, shown).map(s => {
+      const id = String(s.r.site.id), isOpen = open[id] ?? s === shownList[0], R = RESULT[s.res.kind];
       const billOld = s.bill && s.bill.reading_date && Date.parse(s.bill.reading_date) < s.last - 35 * 24 * H;
       return <article key={id} className="av-card">
         <header onClick={() => setOpen(o => ({ ...o, [id]: !isOpen }))}>
@@ -141,6 +209,12 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
           <span style={{ fontSize: 12, color: '#55707a' }}>Last visit {day(new Date(s.last).toISOString())}</span>
           <button type="button" className="recon-evidence" onClick={e => { e.stopPropagation(); onEvidence(id); }}>View evidence</button>
         </header>
+        <div className="av-out" style={{ background: R.bg + '66' }}>
+          <div><h5>RESULT OF VISITS</h5><p style={{ color: R.ink, fontWeight: 800 }}>{R.label}</p><p>{s.res.why}</p></div>
+          <div><h5>ACTION FOR NORMAL BILLING</h5><p>{s.res.action}</p></div>
+          <div><h5>NEXT BILL IF NOTHING CHANGES</h5><p><b>{s.res.nextBill == null ? '—' : '~' + n0(s.res.nextBill) + ' kWh'}</b>{s.res.hqMonth ? ` vs HQ ${n0(s.res.hqMonth)} kWh` : ''}</p>{s.res.nextBill != null && s.res.hqMonth ? <p className={s.res.nextBill > s.res.hqMonth * 1.1 ? 'up' : 'ok'}>{s.res.nextBill > s.res.hqMonth ? `${n0(s.res.nextBill - s.res.hqMonth)} kWh above HQ` : 'within HQ'}</p> : null}</div>
+          {s.res.forecast && <div className="fc" style={{ background: s.res.forecastHigh ? '#fdf1f1' : undefined }}><b>App forecast vs actual bill — </b>{s.res.forecast}</div>}
+        </div>
         {isOpen && <div className="av-wrap"><table>
           <thead><tr><th>#</th><th>Visit (PKT)</th><th>Visited by</th><th>Total</th><th>Peak</th><th>Off-peak</th><th>kWh since prev. (×{n2(s.r.mf)})</th><th>Hours</th><th>kWh/day</th><th>vs HQ/day</th><th>Follows bill</th><th>CP theft</th></tr></thead>
           <tbody>{s.visits.map((x, i) => <tr key={x.v.id}>
@@ -158,6 +232,6 @@ export default function AllVisits({ rows, readings, cycles, onEvidence, regionNa
         </table></div>}
       </article>;
     })}
-    {list.length > shown && <button type="button" className="recon-export" onClick={() => setShown(n => n + 40)}>Show more sites ({list.length - shown} left)</button>}
+    {shownList.length > shown && <button type="button" className="recon-export" onClick={() => setShown(n => n + 40)}>Show more sites ({shownList.length - shown} left)</button>}
   </div>;
 }
