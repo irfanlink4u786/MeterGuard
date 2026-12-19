@@ -24,12 +24,15 @@ async function waitSession(tabId) {
     const t = await chrome.tabs.get(tabId).catch(() => null);
     if (!t) return;
     const jar = (await getJars())[tabId] || {};
-    if (t.status === 'complete' && Object.keys(jar).some(k => /sess/i.test(k))) { await jarChain; await new Promise(r => setTimeout(r, 250)); return; }
+    if (t.status === 'complete' && Object.keys(jar).some(k => /sess/i.test(k))) { await jarChain; await new Promise(r => setTimeout(r, 250)); primed[tabId] = 'yes'; return; }
   }
+  primed[tabId] = 'timeout';
 }
 async function getJars() { return (await chrome.storage.session.get('jars')).jars || {}; }
 let jarChain = Promise.resolve();
-const jarTask = fn => (jarChain = jarChain.then(fn).catch(() => {}));
+let lastJarError = '';
+const primed = {};
+const jarTask = fn => (jarChain = jarChain.then(fn).catch(e => { lastJarError = String(e && e.message || e).slice(0, 120); }));
 async function applyJar(tabId, jar) {
   const value = Object.entries(jar || {}).map(([k, v]) => k + '=' + v).join('; ');
   await chrome.declarativeNetRequest.updateSessionRules({
@@ -145,7 +148,18 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (msg.type === 'mg-job?') { reply({ job: job || null }); return; }
     if (!job) { reply({ ok: false }); return; }
     if (msg.type === 'mg-bill-ready') { reply({ ok: true }); await capture(sender.tab.id, job, msg.url); return; }
-    if (msg.type === 'mg-captcha') { await toApp(job, { type: 'mg-captcha', image: msg.image, attempt: msg.attempt, note: msg.note }); reply({ ok: true }); return; }
+    if (msg.type === 'mg-captcha') {
+      // Diagnostics shown on the CAPTCHA card: this tab's own cookies, its session rule and any error.
+      let diag = '';
+      try {
+        const tabId = sender.tab.id, jar = (await getJars())[tabId];
+        const rule = (await chrome.declarativeNetRequest.getSessionRules()).find(r => r.id === tabId);
+        const h = rule && rule.action.requestHeaders && rule.action.requestHeaders[0];
+        diag = 'v' + chrome.runtime.getManifest().version + ' · primed ' + (primed[tabId] || '-') + ' · cookies ' + (jar ? (Object.keys(jar).join(',') || 'none') : 'no jar')
+          + ' · rule ' + (h ? h.operation + (h.value ? '(' + h.value.length + ')' : '') : 'none') + (lastJarError ? ' · err ' + lastJarError : '');
+      } catch (e) { diag = 'diag error ' + (e && e.message || e); }
+      await toApp(job, { type: 'mg-captcha', image: msg.image, attempt: msg.attempt, note: msg.note, diag }); reply({ ok: true }); return;
+    }
     if (msg.type === 'mg-page-status') { await toApp(job, { type: 'mg-bill-status', status: msg.status, text: msg.text }); reply({ ok: true }); return; }
     reply({ ok: false });
   })();
