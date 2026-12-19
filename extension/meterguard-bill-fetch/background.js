@@ -82,8 +82,14 @@ async function openJob(job) {
     await setJob(tab.id, { ...job, isolated: true, priming: true });
     await chrome.tabs.update(tab.id, { url: disco === 'LESCO' ? LESCO_PRIME : url });
     await waitSession(tab.id);
-    await setJob(tab.id, { ...job, isolated: true });
-    await chrome.tabs.update(tab.id, { url });
+    if (disco === 'LESCO') {
+      // Submit the reference from LESCO's own search page so the challenge and form share its session.
+      await setJob(tab.id, { ...job, isolated: true, lescoPost: true });
+      await chrome.tabs.update(tab.id, { url: LESCO_PRIME });
+    } else {
+      await setJob(tab.id, { ...job, isolated: true });
+      await chrome.tabs.update(tab.id, { url });
+    }
   } else {
     tab = await chrome.tabs.create({ url, active: true });
     await setJob(tab.id, job);
