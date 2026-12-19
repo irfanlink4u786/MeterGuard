@@ -154,8 +154,11 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       setRow(r.site.id, { status: 'same', month, text: `The DISCO still shows the ${monthLabel(month)} bill — already in MeterGuard. Try again after the new bill is issued.` }); return;
     }
     if(retained && (month!==retained.billing_month.slice(0,7)||!ids.some(i=>known.includes(i)))){setRow(r.site.id,{status:'review',text:'Saved PDF: account or billing month could not be confirmed.'});return;}
-    const officialDate = bill.printedReadingDate ?? null;
-    const ok = officialDate && bill.total != null && Number.isFinite(Number(bill.total)) && month;
+    // Same rule as Bulk Bill Upload: the reading date read from the bill (or its meter photo stamp) plus the
+    // units check. printedReadingDate is only filled when the photo stamp shows a different day, so it must not be
+    // required — requiring it left most fetched bills saved as PDF only, without a reading.
+    const officialDate = bill.readingDate ?? null;
+    const ok = bill.verified && !bill.estimated && !bill.note && officialDate && bill.total != null && Number.isFinite(Number(bill.total)) && month;
     if (!ok) {
       const reason=bill.note || [!bill.verified?'Units validation failed':'',bill.estimated?'Estimated readings':'',!bill.readingDate?'Reading date missing':'',bill.total==null?'Register missing':''].filter(Boolean).join('; ') || 'Validation incomplete';
       if(retained){setRow(r.site.id,{status:'saved',text:'PDF saved — baseline unavailable'});return;}
@@ -176,7 +179,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
     try {
       const path = retained?.bill_pdf_path || `${r.site.id}/${month}-${crypto.randomUUID().slice(0, 8)}.pdf`;
       if(!retained){const up = await client.storage.from('meter-bills').upload(path, file, { contentType: 'application/pdf', upsert: false });if(up.error)throw Error('PDF upload failed: '+up.error.message);}
-      const readingAt = new Date(`${officialDate}T12:00:00+05:00`).toISOString();
+      const readingAt = new Date(`${officialDate}T${bill.readingTime || '12:00'}:00+05:00`).toISOString();
       const res = await client.from('meter_billing_cycles').upsert({
         site_id: r.site.id, billing_month: month + '-01', reading_date: readingAt, issuance_date: bill.issueDate || null,
         baseline_total: bill.total, baseline_peak: bill.peak, baseline_offpeak: bill.offPeak, multiplier: bill.mf ?? 1, last_billed_kwh: bill.units,
