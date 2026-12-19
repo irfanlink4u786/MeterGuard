@@ -197,6 +197,7 @@ export default function CaptchaDesk({ client, region, month, queue, all, isSaved
       {s.note && s.status === 'captcha' && <div className="dk-c-note">{s.note}</div>}
       <div className="dk-c-row">
         <input ref={el => { inputs.current[id] = el; }} className="dk-in" value={codes[id] || ''} disabled={s.status !== 'captcha' || !s.image} onChange={e => setCodes(c => ({ ...c, [id]: e.target.value }))} onKeyDown={e => onKey(e, s)} placeholder={s.status === 'captcha' ? 'Code + Enter' : ''} autoComplete="off" autoCapitalize="off" spellCheck={false} aria-label={'CAPTCHA for site ' + s.row.site.site_code} />
+        <button type="button" className="icon-btn" title="Open original bill tab to view CAPTCHA" disabled={s.status !== 'captcha'} onClick={() => post('desk-show', { site: s.row.site.site_code })}><ExternalLink size={14} /></button>
         <button type="button" className="icon-btn" title="New picture (F2)" disabled={s.status !== 'captcha'} onClick={() => newImage(s)}><RefreshCw size={14} /></button>
         <button type="button" className="icon-btn" title="Skip this site (Esc)" onClick={() => skip(s)}><SkipForward size={14} /></button>
       </div>
