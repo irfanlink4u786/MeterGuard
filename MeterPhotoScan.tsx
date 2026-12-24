@@ -107,7 +107,6 @@ export default function MeterPhotoScan({ client, sites, prior, onApply }: {
       {scans.map((s, i) => (
         <div key={i} className="mg-scan-row">
           {s.lcd ? <img src={s.lcd} alt="Meter display" className="mg-scan-lcd" /> : s.thumb ? <img src={s.thumb} alt="Meter photo" className="mg-scan-lcd" /> : null}
-          {s.engine === 'gemini' && <small style={{ display: 'inline-block', marginTop: 4, fontSize: 11, fontWeight: 700, color: '#185fa5', background: '#e8f3fd', borderRadius: 8, padding: '1px 7px' }}>Read by Gemini</small>}
           <div className="mg-scan-fields">
             <select value={s.reg ?? ''} onChange={e => setScans(x => x.map((y, j) => j === i ? { ...y, reg: (e.target.value || null) as Register | null } : y))}>
               <option value="">Register…</option>{(Object.keys(LABEL) as Register[]).map(r => <option key={r} value={r}>{LABEL[r]}</option>)}
