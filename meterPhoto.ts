@@ -11,6 +11,7 @@ export type Stamp = { name?: string; at?: string; reference?: string; lat?: numb
 export type MeterScan = {
   file: File; stamp: Stamp; digits: string; kwh: number | null; code: 4 | 5 | 6 | null;
   lcd: string | null; thumb: string; error?: string;
+  engine?: 'gemini' | 'local'; // who read the value: Gemini (via Supabase) or the built-in reader
 };
 
 const CODE: Record<number, Register> = { 4: 'total', 5: 'peak', 6: 'off_peak' };
@@ -297,18 +298,27 @@ export function digitsValue(d: string): number | null {
   return parts[0].length >= 5 && Number.isFinite(v) ? v : null;
 }
 
-export async function scanMeterPhoto(file: File, onProgress?: (t: string) => void): Promise<MeterScan> {
+export async function scanMeterPhoto(file: File, onProgress?: (t: string) => void, opts?: { ai?: boolean }): Promise<MeterScan> {
   const src = await load(file);
   const th = document.createElement('canvas'); th.width = 240; th.height = Math.round(240 * src.height / src.width);
   th.getContext('2d')!.drawImage(src, 0, 0, th.width, th.height);
   const thumb = th.toDataURL('image/jpeg', 0.7);
-  onProgress?.('Reading the display…');
   let lcd: ReturnType<typeof readLcd> = { digits: '', code: null, crop: null };
-  try { lcd = readLcd(src); } catch { /* keep blank */ }
-  onProgress?.('Reading the photo stamp…');
-  let stamp: Stamp = { raw: '' };
-  try { stamp = await readStamp(src, onProgress); } catch (e) { stamp = { raw: '', }; void e; }
-  return { file, stamp, digits: lcd.digits, kwh: digitsValue(lcd.digits), code: lcd.code, lcd: lcd.crop, thumb };
+  try { lcd = readLcd(src); } catch { /* keep blank — the crop is only for the side-by-side check */ }
+  // 1) Gemini (more accurate on glare, angles and the blue camera stamp); 2) built-in reader as fallback.
+  let ai: Awaited<ReturnType<typeof import('./geminiRead').geminiReadMeter>> = null;
+  if (opts?.ai !== false) {
+    onProgress?.('Reading the photo with Gemini…');
+    try { const g = await import('./geminiRead'); ai = await g.geminiReadMeter(src); } catch { ai = null; }
+  }
+  let stamp: Stamp = ai?.stamp ?? { raw: '' };
+  if (!stamp.at || !stamp.reference) {
+    onProgress?.('Reading the photo stamp…');
+    try { const local = await readStamp(src, onProgress); stamp = { ...local, ...Object.fromEntries(Object.entries(stamp).filter(([, v]) => v != null && v !== '')), raw: [stamp.raw, local.raw].filter(Boolean).join(' | ') } as Stamp; } catch { /* keep what we have */ }
+  }
+  const useAi = ai != null && ai.kwh != null;
+  const digits = useAi ? ai!.digits : lcd.digits;
+  return { file, stamp, digits, kwh: useAi ? ai!.kwh : digitsValue(lcd.digits), code: (useAi ? ai!.code : null) ?? lcd.code, lcd: lcd.crop, thumb, engine: useAi ? 'gemini' : 'local' };
 }
 
 /**
