@@ -61,3 +61,12 @@ export async function clearDraft(region: string) {
     await done;
   } catch { /* ignore */ } finally { d?.close(); }
 }
+
+/** Snapshot an Android content-provider File while the picker still owns it.
+ * Byte-for-byte copy only; no image decoding, resizing, compression or OCR. */
+export async function copyEvidencePhoto(file:File):Promise<File>{
+  if(!file.size||file.size>8*1024*1024)throw Error('Invalid photo size');
+  const bytes=await file.arrayBuffer();
+  if(bytes.byteLength!==file.size)throw Error('Camera file changed during attachment');
+  return new File([bytes],file.name||'meter.jpg',{type:file.type,lastModified:file.lastModified});
+}
