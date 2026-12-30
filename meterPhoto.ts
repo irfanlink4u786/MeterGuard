@@ -16,7 +16,7 @@ export type MeterScan = {
 const CODE: Record<number, Register> = { 4: 'total', 5: 'peak', 6: 'off_peak' };
 export const codeRegister = (c: number | null) => (c ? CODE[c] ?? null : null);
 
-type Ocr = { recognize: (c: HTMLCanvasElement) => Promise<{ data: { text: string } }>; setParameters: (p: Record<string, unknown>) => Promise<unknown> };
+type Ocr = { recognize: (c: HTMLCanvasElement) => Promise<{ data: { text: string } }>; setParameters: (p: Record<string, unknown>) => Promise<unknown>; terminate: () => Promise<unknown> };
 let ocrP: Promise<Ocr> | null = null;
 function ocr(onProgress?: (t: string) => void): Promise<Ocr> {
   if (!ocrP) ocrP = (async () => {
@@ -27,15 +27,27 @@ function ocr(onProgress?: (t: string) => void): Promise<Ocr> {
     await w.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK });
     return w as unknown as Ocr;
   })();
-  ocrP.catch(() => { ocrP = null; });
-  return ocrP;
+  const pending=ocrP;pending.catch(() => { if(ocrP===pending)ocrP=null; });
+  return pending;
 }
 
+const mobileDevice=()=>/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)||window.matchMedia('(max-width:760px)').matches;
+function releaseCanvas(c:HTMLCanvasElement){c.width=0;c.height=0;}
+function releaseOcr(){const p=ocrP;ocrP=null;if(p)void p.then(w=>w.terminate()).catch(()=>{});}
 async function load(file: File): Promise<HTMLCanvasElement> {
+  if(mobileDevice()&&file.type==='image/jpeg'){
+    const bytes=new Uint8Array(await file.slice(0,256*1024).arrayBuffer());
+    for(let p=2;p+9<bytes.length;){
+      if(bytes[p]!==255)break;while(bytes[p]===255)p++;const marker=bytes[p++];if(marker===0xda||marker===0xd9||p+2>bytes.length)break;
+      const n=bytes[p]*256+bytes[p+1];if(n<2||p+n>bytes.length)break;
+      if([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].includes(marker)&&n>=7){const h=bytes[p+3]*256+bytes[p+4],w=bytes[p+5]*256+bytes[p+6];if(w*h>16000000)throw Error('Large photo retained; enter reading manually.');break;}
+      p+=n;
+    }
+  }
   let bmp: ImageBitmap;
   try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' } as ImageBitmapOptions); }
   catch { throw Error('This photo format cannot be opened in the browser (use JPG or PNG).'); }
-  const s = Math.min(1, 2200 / Math.max(bmp.width, bmp.height));
+  const s = Math.min(1, (mobileDevice()?1600:2200) / Math.max(bmp.width, bmp.height));
   const c = document.createElement('canvas');
   c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
   c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height);
@@ -94,8 +106,8 @@ function stampCanvases(src: HTMLCanvasElement): HTMLCanvasElement[] {
   for (const b of bands) { const l = merged[merged.length - 1]; if (l && b[0] - l[1] < H * 0.02) l[1] = b[1]; else merged.push([...b]); }
   for (const [y0, y1] of merged.slice(0, 3)) {
     const pad = Math.round((y1 - y0) * 0.3), a = Math.max(0, y0 - pad), b = Math.min(H, y1 + pad);
-    const k = Math.max(1, Math.min(3, Math.round(60 / Math.max(10, (y1 - y0) / 2))));
-    const c = document.createElement('canvas'); c.width = W * k; c.height = (b - a) * k;
+    const k = Math.min(Math.max(1, Math.min(3, Math.round(60 / Math.max(10, (y1 - y0) / 2)))), 2400/W, Math.sqrt(1500000/Math.max(1,W*(b-a))));
+    const c = document.createElement('canvas'); c.width = Math.max(1,Math.round(W*k)); c.height = Math.max(1,Math.round((b-a)*k));
     const t = document.createElement('canvas'); t.width = W; t.height = b - a;
     const tc = t.getContext('2d')!; const img = tc.createImageData(W, b - a);
     for (let y = a; y < b; y++) for (let x = 0; x < W; x++) {
@@ -103,7 +115,7 @@ function stampCanvases(src: HTMLCanvasElement): HTMLCanvasElement[] {
       img.data[q] = img.data[q + 1] = img.data[q + 2] = v; img.data[q + 3] = 255;
     }
     tc.putImageData(img, 0, 0);
-    const cc = c.getContext('2d')!; cc.imageSmoothingQuality = 'high'; cc.drawImage(t, 0, 0, c.width, c.height);
+    const cc = c.getContext('2d')!; cc.imageSmoothingQuality = 'high'; cc.drawImage(t, 0, 0, c.width, c.height);releaseCanvas(t);
     out.push(c);
   }
   if (!out.length) for (const [a, b] of [[0, 0.16], [0.84, 1]]) {
@@ -132,14 +144,18 @@ export async function readStampAnywhere(src: HTMLCanvasElement, onProgress?: (t:
   finally { await w.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK }); }
 }
 
-export async function readStamp(src: HTMLCanvasElement, onProgress?: (t: string) => void): Promise<Stamp> {
+export async function readStamp(src: HTMLCanvasElement, onProgress?: (t: string) => void, signal?:AbortSignal): Promise<Stamp> {
   const w = await ocr(onProgress);
-  const found: Stamp[] = [];
-  for (const c of stampCanvases(src)) {
+  if(signal?.aborted)throw Error('Scan timed out');
+  const found: Stamp[] = [], canvases=stampCanvases(src);
+  const clean=()=>canvases.forEach(releaseCanvas);signal?.addEventListener('abort',clean,{once:true});
+  try{for (const c of canvases) {
+    if(signal?.aborted)throw Error('Scan timed out');
     const { data } = await w.recognize(c);
     const st = parseStamp(data.text);
     if (st.at || st.reference || st.lat != null) found.push(st);
-  }
+    releaseCanvas(c);
+  }}finally{signal?.removeEventListener('abort',clean);clean();}
   const best: Stamp = { raw: found.map(f => f.raw).join(' | ') };
   const vote = <K extends keyof Stamp>(k: K) => {
     const n = new Map<string, number>();
@@ -235,11 +251,11 @@ function digit(m: Uint8Array, W: number, x0: number, x1: number, y0: number, y1:
 }
 
 function readLcd(src: HTMLCanvasElement): { digits: string; code: 4 | 5 | 6 | null; crop: string | null } {
-  const s = 900 / Math.max(src.width, src.height);
+  const s = Math.min(1,(mobileDevice()?700:900) / Math.max(src.width, src.height));
   const W = Math.round(src.width * s), H = Math.round(src.height * s);
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const cx = c.getContext('2d', { willReadFrequently: true })!; cx.drawImage(src, 0, 0, W, H);
-  const px = cx.getImageData(0, 0, W, H).data; const g = new Float32Array(W * H);
+  const px = cx.getImageData(0, 0, W, H).data;releaseCanvas(c); const g = new Float32Array(W * H);
   for (let i = 0, p = 0; i < g.length; i++, p += 4) g[i] = 0.299 * px[p] + 0.587 * px[p + 1] + 0.114 * px[p + 2];
   const m = darkMask(g, W, H);
   const { lab, blobs } = label(m, W, H);
@@ -252,7 +268,7 @@ function readLcd(src: HTMLCanvasElement): { digits: string; code: 4 | 5 | 6 | nu
   const fx = frame.x0 / s, fy = frame.y0 / s, fw = (frame.x1 - frame.x0) / s, fh = (frame.y1 - frame.y0) / s;
   crop.width = Math.round(Math.min(1100, fw)); crop.height = Math.round(crop.width * fh / fw);
   crop.getContext('2d')!.drawImage(src, fx, fy, fw, fh, 0, 0, crop.width, crop.height);
-  const cropUrl = crop.toDataURL('image/jpeg', 0.85);
+  const cropUrl = crop.toDataURL('image/jpeg', 0.85);releaseCanvas(crop);
   // Inside the frame: drop blobs touching the frame edge, then find the tallest row band (the digits).
   const { x0, y0, x1, y1 } = frame; const iw = x1 - x0, ih = y1 - y0;
   const inner = new Uint8Array(iw * ih); const edge = new Set<number>([frame.id]);
@@ -301,13 +317,14 @@ export async function scanMeterPhoto(file: File, onProgress?: (t: string) => voi
   const src = await load(file);
   const th = document.createElement('canvas'); th.width = 240; th.height = Math.round(240 * src.height / src.width);
   th.getContext('2d')!.drawImage(src, 0, 0, th.width, th.height);
-  const thumb = th.toDataURL('image/jpeg', 0.7);
+  const thumb = th.toDataURL('image/jpeg', 0.7);releaseCanvas(th);
   onProgress?.('Reading the display…');
   let lcd: ReturnType<typeof readLcd> = { digits: '', code: null, crop: null };
   try { lcd = readLcd(src); } catch { /* keep blank */ }
   onProgress?.('Reading the photo stamp…');
   let stamp: Stamp = { raw: '' };
-  try { stamp = await readStamp(src, onProgress); } catch (e) { stamp = { raw: '', }; void e; }
+  const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
+  try {stamp=await Promise.race([readStamp(src,onProgress,controller.signal),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();releaseOcr();reject(Error('Scan timed out'));},10000)})]);}catch{stamp={raw:''};}finally{clearTimeout(timer);releaseCanvas(src);if(mobileDevice()&&!controller.signal.aborted)releaseOcr();}
   return { file, stamp, digits: lcd.digits, kwh: digitsValue(lcd.digits), code: lcd.code, lcd: lcd.crop, thumb };
 }
 

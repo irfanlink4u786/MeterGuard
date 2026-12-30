@@ -23,12 +23,15 @@ export default function ReadingSnapForm(p: {
   prior: (siteId: string) => Prior; last: { total: number | null; at: string } | null;
   bill: { at: string; total: number; mf: number; month: string; billed: number | null; hasPdf: boolean } | null; visits: { at: string; total: number }[];
   values: Record<Register, string>; setValue: (r: Register, v: string) => void;
-  photos: Record<Register, File | null>; setPhoto: (r: Register, f: File | null) => void;
+  photos: Record<Register, File | null>; setPhoto: (r: Register, f: File | null) => Promise<void>;
   date: string; setDate: (v: string) => void; stamp: Stamp | null; setStamp: (s: Stamp | null) => void;
   edited: Register[]; setEdited: (r: Register[]) => void;
   cpTheft: string; setCpTheft: (v: string) => void; status: string; setStatus: (v: string) => void;
   notes: string; setNotes: (v: string) => void; officer: string; onChangeOfficer: () => void; busy: boolean;
 }) {
+  const mobile=/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)||window.matchMedia('(max-width:760px)').matches;
+  const scanLock=useRef(false), mounted=useRef(true);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
   const [slots, setSlots] = useState<Partial<Record<Register, Slot>>>({});
   const [siteNote, setSiteNote] = useState('');
   const site = p.sites.find(s => s.id === p.selected);
@@ -51,6 +54,7 @@ export default function ReadingSnapForm(p: {
     });
     return () => { live = false; };
   }, [p.selected, p.client, p.sites]);
+  const scanning=Object.values(slots).some(s=>s?.busy);
   const put = (r: Register, s: Slot) => setSlots(x => ({ ...x, [r]: { ...x[r], ...s } }));
 
   async function siteFromRef(ref?: string) {
@@ -70,15 +74,23 @@ export default function ReadingSnapForm(p: {
   const manual = useRef<Partial<Record<Register, boolean>>>({});
   const selectedRef = useRef(p.selected); selectedRef.current = p.selected;
   async function snap(r: Register, file: File | null, gallery = false) {
-    if (!file) return;
+    if (!file || scanLock.current) return;
     setFromGallery(x => ({ ...x, [r]: gallery }));
     manual.current[r] = false;
     p.setValue(r, '');
-    p.setPhoto(r, file); p.setEdited(p.edited.filter(x => x !== r));
+    scanLock.current=true;put(r,{busy:true,lcd:null,read:'',auto:'',warn:false,note:'Saving photo to draft…'});
+    p.setEdited(p.edited.filter(x => x !== r));
+    try{await p.setPhoto(r,file);}finally{scanLock.current=false;}
+    if(!mounted.current)return;
+    put(r,{busy:false,lcd:null,read:'',auto:'',warn:false,note:mobile?'Photo attached — enter the reading or tap Read photo.':'Photo attached.'});
+    if(!mobile)await scan(r,file);
+  }
+  async function scan(r:Register,file:File){
+    if(scanLock.current)return;scanLock.current=true;
     put(r, { busy: true, note: 'Reading the meter…', warn: false, lcd: null });
     try {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const s = await Promise.race([scanMeterPhoto(file), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Scan timed out')), 12000); })]).finally(() => clearTimeout(timer));
+      const s = await scanMeterPhoto(file);
+      if(!mounted.current)return;
       const st = s.stamp;
       if (st.at || st.reference || st.lat != null) {
         const merged: Stamp = { ...(p.stamp ?? {}), ...Object.fromEntries(Object.entries({ at: st.at, lat: st.lat, lng: st.lng, reference: st.reference, name: st.name }).filter(([, v]) => v != null)) };
@@ -86,6 +98,7 @@ export default function ReadingSnapForm(p: {
         if (!dateEdited.current && st.at && (!p.stamp?.at || st.at < p.stamp.at)) p.setDate(st.at);
       }
       const siteId = selectedRef.current || await siteFromRef(st.reference);
+      if(!mounted.current)return;
       const pr = siteId ? p.prior(siteId)[r] : null;
       const w = withPrior(s.digits, s.kwh, pr);
       const other = codeRegister(s.code);
@@ -97,8 +110,8 @@ export default function ReadingSnapForm(p: {
           : w.v == null ? 'Could not read the display — type the reading from the photo' : w.completed ? 'Read — check it against the photo' : 'Read from the photo — correct it if wrong',
       });
     } catch {
-      put(r, { busy: false, warn: true, auto: '', note: 'Photo not clear or scan unavailable — enter reading manually. Photo retained.' });
-    }
+      if(mounted.current)put(r, { busy: false, warn: true, auto: '', note: 'Photo not clear or scan unavailable — enter reading manually. Photo retained.' });
+    } finally {scanLock.current=false;}
   }
 
   const num = (r: Register) => (p.values[r] === '' ? null : Number(p.values[r]));
@@ -129,6 +142,7 @@ export default function ReadingSnapForm(p: {
       </div>}
     </section>
 
+    {mobile&&<small className="rf-hint">Quick mode: attach photos, enter the readings, or tap Read photo if needed.</small>}
     <section className="rf-snaps">
       {REG.map(R => {
         const s = slots[R.key] ?? {}; const has = !!p.photos[R.key]; const wasEdited = p.edited.includes(R.key);
@@ -136,11 +150,12 @@ export default function ReadingSnapForm(p: {
           <div className="rf-snap-head"><span className="rf-code">{R.code}</span><b>{R.label}</b>
             {wasEdited && <span className="rf-tag">Edited</span>}
             <label className="rf-cam">{s.busy ? <Loader2 size={16} className="spin" /> : has ? <RotateCcw size={15} /> : <Camera size={16} />}{has ? 'Retake' : 'Snap'}
-              <input type="file" accept="image/*" capture="environment" hidden disabled={s.busy || p.busy} onChange={e => { void snap(R.key, e.target.files?.[0] ?? null); e.target.value = ''; }} /></label>
+              <input type="file" accept="image/*" capture="environment" hidden disabled={scanning || p.busy} onChange={e => { void snap(R.key, e.target.files?.[0] ?? null); e.target.value = ''; }} /></label>
             <label className="rf-gal" title="Choose from gallery"><ImageIcon size={16} /><span>Gallery</span>
-              <input type="file" accept="image/*" hidden disabled={s.busy || p.busy} onChange={e => { void snap(R.key, e.target.files?.[0] ?? null, true); e.target.value = ''; }} /></label>
+              <input type="file" accept="image/*" hidden disabled={scanning || p.busy} onChange={e => { void snap(R.key, e.target.files?.[0] ?? null, true); e.target.value = ''; }} /></label>
           </div>
-          {(s.lcd || urls[R.key]) && <img src={s.lcd || urls[R.key]} alt={`${R.label} display`} className="rf-lcd" />}
+          {(s.lcd || (!mobile && urls[R.key])) && <img src={s.lcd || urls[R.key]} alt={`${R.label} display`} className="rf-lcd" />}
+          {mobile&&has&&<div className="rf-note"><span>✓ Photo attached</span> <button type="button" className="photo-btn" disabled={scanning||p.busy} onClick={()=>{manual.current[R.key]=!!p.values[R.key];void scan(R.key,p.photos[R.key]!)}}>Read photo</button></div>}
           {s.busy && <small className="rf-note"><Loader2 size={13} className="spin" /> Reading the meter…</small>}
           {<div className="rf-value">
             <input type="number" step="any" inputMode="decimal" value={p.values[R.key]} placeholder="Enter reading (kWh)" disabled={p.busy}
@@ -163,7 +178,7 @@ export default function ReadingSnapForm(p: {
     {REG.some(R => p.photos[R.key]) && <section className="rf-evidence">
       <span className="rf-lbl">Evidence {REG.filter(R => p.photos[R.key]).length}/3</span>
       <div className="rf-ev-grid">{REG.map(R => <figure key={R.key} className={'rf-ev rf-' + R.tone}>
-        {urls[R.key] ? <a href={urls[R.key]} target="_blank" rel="noreferrer"><img src={urls[R.key]} alt={`${R.label} photo`} /></a> : <div className="rf-ev-missing">Not taken</div>}
+        {urls[R.key] ? mobile?<a href={urls[R.key]} target="_blank" rel="noreferrer" className="rf-ev-missing">✓ View photo</a>:<a href={urls[R.key]} target="_blank" rel="noreferrer"><img src={urls[R.key]} alt={`${R.label} photo`} /></a> : <div className="rf-ev-missing">Not taken</div>}
         <figcaption><span className="rf-code">{R.code}</span><b>{p.values[R.key] === '' ? '—' : nf(Number(p.values[R.key]))}</b>{p.edited.includes(R.key) && <i>edited</i>}</figcaption>
       </figure>)}</div>
       {p.stamp && (p.stamp.at || p.stamp.lat != null) && <small className="rf-ev-stamp">{[p.stamp.name, p.stamp.at && fmtAt(p.stamp.at), p.stamp.reference && 'Ref ' + p.stamp.reference, p.stamp.lat != null && `GPS ${p.stamp.lat}, ${p.stamp.lng}`].filter(Boolean).join(' · ')}</small>}

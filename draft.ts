@@ -1,52 +1,63 @@
-/**
- * Keeps an unfinished meter-reading form on the phone, so it survives the app being closed or reloaded
- * (Android often closes the app while the camera is open). Text fields go to localStorage, photos to IndexedDB.
- */
+/** Recover unsubmitted readings after Android closes or reloads the web app. */
 export type Draft = {
   region: string; selected: string; modalSearch: string; date: string; peak: string; offPeak: string; total: string;
-  cpTheft: string; status: string; notes: string; scanMeta: unknown; savedAt: number;
+  cpTheft: string; status: string; notes: string; scanMeta: unknown; hasPhotos?: boolean; savedAt: number;
 };
-const KEY = 'mg_reading_draft';
-const DB = 'mg-draft', STORE = 'photos';
-
-export function loadDraft(region: string, maxAgeH = 12): Draft | null {
+const KEY = 'mg_reading_draft', DB = 'mg-draft', STORE = 'photos';
+const kinds = ['peak', 'off_peak', 'total'];
+const keyFor = (region: string) => KEY + ':' + region;
+const photoKey = (region: string, kind: string) => region + ':' + kind;
+function legacyDraft(): Draft | null { try { return JSON.parse(localStorage.getItem(KEY) ?? 'null'); } catch { return null; } }
+export function loadDraft(region: string, maxAgeH = 72): Draft | null {
   try {
-    const d = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Draft | null;
-    return d && d.region === region && Date.now() - d.savedAt < maxAgeH * 3600000 ? d : null;
+    const d = JSON.parse(localStorage.getItem(keyFor(region)) ?? 'null') as Draft | null;
+    const found = d ?? legacyDraft();
+    return found && found.region === region && Date.now() - found.savedAt < maxAgeH * 3600000 ? found : null;
   } catch { return null; }
 }
 export function saveDraft(d: Omit<Draft, 'savedAt'>) {
   try {
-    const empty = !d.selected && !d.peak && !d.offPeak && !d.total && !d.notes;
-    if (empty) localStorage.removeItem(KEY); else localStorage.setItem(KEY, JSON.stringify({ ...d, savedAt: Date.now() }));
-  } catch { /* storage blocked */ }
+    if (!d.selected && !d.modalSearch && !d.peak && !d.offPeak && !d.total && !d.notes && !d.hasPhotos) localStorage.removeItem(keyFor(d.region));
+    else localStorage.setItem(keyFor(d.region), JSON.stringify({ ...d, savedAt: Date.now() }));
+  } catch { /* device storage may be unavailable */ }
 }
-
 function db(): Promise<IDBDatabase> {
   return new Promise((ok, no) => {
     const r = indexedDB.open(DB, 1);
-    r.onupgradeneeded = () => r.result.createObjectStore(STORE);
-    r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(STORE)) r.result.createObjectStore(STORE); };
+    r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); r.onblocked = () => no(Error('Draft storage unavailable'));
   });
 }
-export async function savePhoto(kind: string, file: File | null) {
+function complete(tx: IDBTransaction) { return new Promise<void>((ok, no) => { tx.oncomplete = () => ok(); tx.onerror = () => no(tx.error); tx.onabort = () => no(tx.error); }); }
+export async function savePhoto(region: string, kind: string, file: File | null): Promise<boolean> {
+  let d: IDBDatabase | undefined;
   try {
-    const d = await db(); const tx = d.transaction(STORE, 'readwrite');
-    if (file) tx.objectStore(STORE).put(file, kind); else tx.objectStore(STORE).delete(kind);
-    await new Promise(r => { tx.oncomplete = r; tx.onerror = r; });
-  } catch { /* IndexedDB unavailable */ }
+    d = await db(); const tx = d.transaction(STORE, 'readwrite'), done = complete(tx);
+    if (file) tx.objectStore(STORE).put(file, photoKey(region, kind)); else tx.objectStore(STORE).delete(photoKey(region, kind));
+    await done; return true;
+  } catch { return false; } finally { d?.close(); }
 }
-export async function loadPhotos(): Promise<Record<string, File>> {
+export async function loadPhotos(region: string): Promise<Record<string, File>> {
+  let d: IDBDatabase | undefined;
   try {
-    const d = await db(); const tx = d.transaction(STORE, 'readonly'); const s = tx.objectStore(STORE);
+    d = await db(); const tx = d.transaction(STORE, 'readonly'), store = tx.objectStore(STORE);
+    const old = legacyDraft(), fromLegacy = old?.region === region && Date.now() - old.savedAt < 72*3600000;
     const out: Record<string, File> = {};
-    await Promise.all(['peak', 'off_peak', 'total'].map(k => new Promise<void>(res => {
-      const q = s.get(k); q.onsuccess = () => { if (q.result instanceof Blob) out[k] = q.result as File; res(); }; q.onerror = () => res();
-    })));
+    const get = (k: string) => new Promise<unknown>(res => { const q = store.get(k); q.onsuccess = () => res(q.result); q.onerror = () => res(null); });
+    const pairs = await Promise.all(kinds.map(k => Promise.all([get(photoKey(region,k)), fromLegacy ? get(k) : Promise.resolve(null)]).then(([file,legacy])=>({k,file,legacy}))));
+    for (const {k,file,legacy} of pairs) { const v = file ?? legacy; if (v instanceof Blob) out[k] = v instanceof File ? v : new File([v], k+'.jpg', {type:v.type}); }
+    // Copy old photos into this region before the previous keys can be retired.
+    if (fromLegacy) for (const {k,file} of pairs) if (!(file instanceof Blob) && out[k]) await savePhoto(region,k,out[k]);
     return out;
-  } catch { return {}; }
+  } catch { return {}; } finally { d?.close(); }
 }
-export async function clearDraft() {
-  try { localStorage.removeItem(KEY); } catch { /* ignore */ }
-  for (const k of ['peak', 'off_peak', 'total']) await savePhoto(k, null);
+export async function clearDraft(region: string) {
+  const legacy = legacyDraft()?.region === region;
+  try { localStorage.removeItem(keyFor(region)); if(legacy)localStorage.removeItem(KEY); } catch { /* ignore */ }
+  let d: IDBDatabase | undefined;
+  try {
+    d = await db(); const tx = d.transaction(STORE,'readwrite'), done = complete(tx);
+    for (const k of kinds) { tx.objectStore(STORE).delete(photoKey(region,k)); if(legacy)tx.objectStore(STORE).delete(k); }
+    await done;
+  } catch { /* ignore */ } finally { d?.close(); }
 }
