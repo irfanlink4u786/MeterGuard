@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { Camera, Pencil, MapPin, RotateCcw, Image as ImageIcon } from 'lucide-react';
 import type { Register } from './meterPhoto';
 import { copyEvidencePhoto } from './draft';
+import EvidenceThumbnail from './EvidenceThumbnail';
 import type { Prior, ScanResult } from './MeterPhotoScan';
 
 type Site = { id: string; site_code: string; grid: string | null; monthly_limit: number | null };
@@ -138,6 +139,7 @@ export default function ReadingSnapForm(p: {
           </div>
           {attaching===R.key&&<small className="rf-note" role="status">Attaching photo…</small>}
           {has && <div className="rf-note"><span>✓ Photo attached · {(p.photos[R.key]!.size / 1048576).toFixed(1)} MB</span> <button type="button" className="photo-btn" disabled={p.busy||reading!==null||attaching!==null} onClick={()=>void readPhoto(R.key)}>{reading===R.key?'Reading…':'OCR'}</button> <button type="button" className="photo-btn" disabled={attaching!==null||p.busy} onClick={()=>setView(v=>v===R.key?null:R.key)}>{view===R.key?'Hide photo':'View photo'}</button></div>}
+          {has&&view!==R.key&&<EvidenceThumbnail file={p.photos[R.key]!} label={R.label}/>}
           {view===R.key&&preview&&(!previewError?<img src={preview} alt={R.label+' evidence'} style={{width:'100%',maxHeight:260,objectFit:'contain'}} onError={()=>setPreviewError(true)}/>:<small className="rf-note warn">Photo cannot be opened. Retake it or select it again.</small>)}
           {ocrNotes[R.key] && <small className="rf-note" role="status">{ocrNotes[R.key]}</small>}
           <div className="rf-value">
