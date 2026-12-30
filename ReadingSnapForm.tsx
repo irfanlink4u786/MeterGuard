@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { Camera, Pencil, MapPin, RotateCcw, Image as ImageIcon } from 'lucide-react';
 import type { Register } from './meterPhoto';
+import { copyEvidencePhoto } from './draft';
 import type { Prior, ScanResult } from './MeterPhotoScan';
 
 type Site = { id: string; site_code: string; grid: string | null; monthly_limit: number | null };
@@ -25,11 +26,18 @@ export default function ReadingSnapForm(p: {
   date: string; setDate: (v: string) => void; stamp: Stamp | null; setStamp: (s: Stamp | null) => void;
   edited: Register[]; setEdited: (r: Register[]) => void;
   cpTheft: string; setCpTheft: (v: string) => void; status: string; setStatus: (v: string) => void;
-  notes: string; setNotes: (v: string) => void; officer: string; onChangeOfficer: () => void; busy: boolean;
+  notes: string; setNotes: (v: string) => void; officer: string; onChangeOfficer: () => void; busy: boolean; onAttachBusy: (v:boolean)=>void;
 }) {
   const [forecastOpen, setForecastOpen] = useState(false);
   const [photoError, setPhotoError] = useState('');
   const [reading, setReading] = useState<Register | null>(null);
+  const [attaching,setAttaching]=useState<Register|null>(null);
+  const attachLock=useRef(false);
+  const [view,setView]=useState<Register|null>(null);
+  const [preview,setPreview]=useState('');
+  const [previewError,setPreviewError]=useState(false);
+  const viewFile=view?p.photos[view]:null;
+  useEffect(()=>{setPreview('');setPreviewError(false);if(!viewFile)return;const url=URL.createObjectURL(viewFile);setPreview(url);return()=>URL.revokeObjectURL(url)},[viewFile]);
   const [ocrNotes, setOcrNotes] = useState<Partial<Record<Register,string>>>({});
   const scanLock=useRef(false), alive=useRef(true);
   const latest=useRef(p);latest.current=p;
@@ -52,19 +60,25 @@ export default function ReadingSnapForm(p: {
     });
     return () => { live = false; };
   }, [p.selected, p.client, p.sites, forecastOpen]);
-  function snap(r: Register, file: File | null) {
-    if (!file || p.busy) return;
+  async function snap(r: Register, file: File | null) {
+    if (!file || p.busy || attachLock.current) return;
     if (!['image/jpeg','image/png','image/webp','image/heic'].includes(file.type) || file.size > 8*1024*1024 || !file.size) {
       setPhotoError('Use JPG, PNG, WebP or HEIC photos up to 8 MB. The previous attachment is retained.'); return;
     }
     setPhotoError('');setOcrNotes(v=>({...v,[r]:''}));
     // Keep the original file untouched. No image decoding, OCR, compression, or server call.
-    p.setStamp(null);
-    void p.setPhoto(r, file);
+    attachLock.current=true;setAttaching(r);p.onAttachBusy(true);setView(null);
+    try {
+      const stable=await copyEvidencePhoto(file);
+      if(!alive.current)return;
+      latest.current.setStamp(null);
+      await latest.current.setPhoto(r,stable);
+    } catch { if(alive.current)setPhotoError('Could not access this camera file. Retake or select it again; previous evidence is retained.'); }
+    finally {attachLock.current=false;p.onAttachBusy(false);if(alive.current)setAttaching(null);}
   }
 
   async function readPhoto(r: Register) {
-    if (scanLock.current || p.busy || !p.photos[r]) return;
+    if (scanLock.current || attachLock.current || p.busy || !p.photos[r]) return;
     const file=p.photos[r]!, before=p.values[r], siteId=p.selected;
     scanLock.current=true;setReading(r);setOcrNotes(v=>({...v,[r]:'Reading display…'}));
     try {
@@ -109,6 +123,7 @@ export default function ReadingSnapForm(p: {
       </div>}
     </section>
 
+    {attaching!==null&&<small className="rf-hint">Wait until the photo is attached before saving.</small>}
     <small className="rf-hint">Attach original photos. Enter readings or tap OCR to read the display.</small>
     {photoError && <div className="rf-error" role="alert">{photoError}</div>}
     <section className="rf-snaps">
@@ -117,11 +132,13 @@ export default function ReadingSnapForm(p: {
         return <div key={R.key} className={'rf-snap rf-' + R.tone + (has ? ' has' : '')}>
           <div className="rf-snap-head"><span className="rf-code">{R.code}</span><b>{R.label}</b>
             <label className="rf-cam">{has ? <RotateCcw size={15} /> : <Camera size={16} />}{has ? 'Retake' : 'Snap'}
-              <input type="file" accept="image/*" capture="environment" hidden disabled={p.busy} onChange={e => { snap(R.key, e.target.files?.[0] ?? null); e.target.value = ''; }} /></label>
+              <input type="file" accept="image/*" capture="environment" hidden disabled={p.busy||attaching!==null} onChange={e => { const input=e.currentTarget;void snap(R.key,input.files?.[0]??null).finally(()=>{input.value=''}); }} /></label>
             <label className="rf-gal" title="Choose from gallery"><ImageIcon size={16} /><span>Gallery</span>
-              <input type="file" accept="image/*" hidden disabled={p.busy} onChange={e => { snap(R.key, e.target.files?.[0] ?? null); e.target.value = ''; }} /></label>
+              <input type="file" accept="image/*" hidden disabled={p.busy||attaching!==null} onChange={e => { const input=e.currentTarget;void snap(R.key,input.files?.[0]??null).finally(()=>{input.value=''}); }} /></label>
           </div>
-          {has && <div className="rf-note"><span>✓ Photo attached · {(p.photos[R.key]!.size / 1048576).toFixed(1)} MB</span> <button type="button" className="photo-btn" disabled={p.busy||reading!==null} onClick={()=>void readPhoto(R.key)}>{reading===R.key?'Reading…':'OCR'}</button></div>}
+          {attaching===R.key&&<small className="rf-note" role="status">Attaching photo…</small>}
+          {has && <div className="rf-note"><span>✓ Photo attached · {(p.photos[R.key]!.size / 1048576).toFixed(1)} MB</span> <button type="button" className="photo-btn" disabled={p.busy||reading!==null||attaching!==null} onClick={()=>void readPhoto(R.key)}>{reading===R.key?'Reading…':'OCR'}</button> <button type="button" className="photo-btn" disabled={attaching!==null||p.busy} onClick={()=>setView(v=>v===R.key?null:R.key)}>{view===R.key?'Hide photo':'View photo'}</button></div>}
+          {view===R.key&&preview&&(!previewError?<img src={preview} alt={R.label+' evidence'} style={{width:'100%',maxHeight:260,objectFit:'contain'}} onError={()=>setPreviewError(true)}/>:<small className="rf-note warn">Photo cannot be opened. Retake it or select it again.</small>)}
           {ocrNotes[R.key] && <small className="rf-note" role="status">{ocrNotes[R.key]}</small>}
           <div className="rf-value">
             <input type="number" step="any" inputMode="decimal" value={p.values[R.key]} placeholder="Enter reading (kWh)" disabled={p.busy}
