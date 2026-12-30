@@ -250,7 +250,7 @@ function digit(m: Uint8Array, W: number, x0: number, x1: number, y0: number, y1:
   return scored[0].s - scored[1].s > 0.12 ? scored[0].d : '?';
 }
 
-function readLcd(src: HTMLCanvasElement): { digits: string; code: 4 | 5 | 6 | null; crop: string | null } {
+function readLcd(src: HTMLCanvasElement, makePreview = true): { digits: string; code: 4 | 5 | 6 | null; crop: string | null } {
   const s = Math.min(1,(mobileDevice()?700:900) / Math.max(src.width, src.height));
   const W = Math.round(src.width * s), H = Math.round(src.height * s);
   const c = document.createElement('canvas'); c.width = W; c.height = H;
@@ -264,11 +264,14 @@ function readLcd(src: HTMLCanvasElement): { digits: string; code: 4 | 5 | 6 | nu
     return w > W * 0.25 && h > H * 0.08 && w / h > 1.8 && w / h < 7 && b.n / (w * h) < 0.35;
   }).sort((a, b) => (b.x1 - b.x0) * (b.y1 - b.y0) - (a.x1 - a.x0) * (a.y1 - a.y0))[0];
   if (!frame) return { digits: '', code: null, crop: null };
+  let cropUrl: string | null = null;
+  if (makePreview) {
   const crop = document.createElement('canvas');
   const fx = frame.x0 / s, fy = frame.y0 / s, fw = (frame.x1 - frame.x0) / s, fh = (frame.y1 - frame.y0) / s;
   crop.width = Math.round(Math.min(1100, fw)); crop.height = Math.round(crop.width * fh / fw);
   crop.getContext('2d')!.drawImage(src, fx, fy, fw, fh, 0, 0, crop.width, crop.height);
-  const cropUrl = crop.toDataURL('image/jpeg', 0.85);releaseCanvas(crop);
+  cropUrl = crop.toDataURL('image/jpeg', 0.85);releaseCanvas(crop);
+  }
   // Inside the frame: drop blobs touching the frame edge, then find the tallest row band (the digits).
   const { x0, y0, x1, y1 } = frame; const iw = x1 - x0, ih = y1 - y0;
   const inner = new Uint8Array(iw * ih); const edge = new Set<number>([frame.id]);
@@ -311,6 +314,15 @@ export function digitsValue(d: string): number | null {
   if (parts.length > 2) return null;
   const v = Number(parts.join('.'));
   return parts[0].length >= 5 && Number.isFinite(v) ? v : null;
+}
+
+/** Optional, display-only OCR: no watermark recognition, remote call or preview creation. */
+export async function readMeterDisplay(file: File): Promise<{digits:string;kwh:number|null;code:4|5|6|null}> {
+  const src = await load(file);
+  try {
+    const result = readLcd(src, false);
+    return { digits:result.digits, kwh:digitsValue(result.digits), code:result.code };
+  } finally { releaseCanvas(src); }
 }
 
 export async function scanMeterPhoto(file: File, onProgress?: (t: string) => void): Promise<MeterScan> {
