@@ -44,6 +44,7 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   const [coverageError,setCoverageError]=useState('');
   const [fetchTab,setFetchTab]=useState<'pending'|'saved'|'missing'>('pending');
   const [disco, setDisco] = useState('all');
+  const [listPage,setListPage]=useState(1),[siteSearch,setSiteSearch]=useState('');
   const [current, setCurrent] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'warn' | 'err' | 'info'; text: string } | null>(null);
   const runningRef = useRef(false), currentRef = useRef<string | null>(null), queueRef = useRef<Row[]>([]);
@@ -104,7 +105,9 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   const missingRows=scoped.filter(r=>!hasSaved(r)&&!fetchable(r));
   const queue=scoped.filter(r=>!hasSaved(r)&&fetchable(r));
   const noAccount=missingRows.length;
-  const visibleRows=fetchTab==='saved'?savedRows:fetchTab==='missing'?missingRows:queue;
+  const visibleRows=(fetchTab==='saved'?savedRows:fetchTab==='missing'?missingRows:queue).filter(r=>!siteSearch.trim()||r.site.site_code.toLowerCase().includes(siteSearch.trim().toLowerCase()));
+  const pageCount=Math.max(1,Math.ceil(visibleRows.length/100)),page=Math.min(listPage,pageCount);
+  useEffect(()=>setListPage(1),[fetchTab,disco,coverageMonth,siteSearch]);
   useEffect(() => { queueRef.current = queue; }, [queue]);
   const [acctInput, setAcctInput] = useState<Record<string, string>>({});
   const [acctMsg, setAcctMsg] = useState<Record<string, string>>({});
@@ -194,14 +197,6 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
   }
 
   async function retrySaved(r:Row){const b=r.pendingPdf;if(!b?.bill_pdf_path)return;setRow(r.site.id,{status:'reading',text:'Reprocessing saved PDF…'});try{const {data,error}=await client.storage.from('meter-bills').download(b.bill_pdf_path);if(error||!data)throw Error(error?.message||'PDF unavailable');await handle(r,new File([data],'Bill_'+r.site.site_code+'.pdf',{type:'application/pdf'}),undefined,b);}catch(e){setRow(r.site.id,{status:'review',text:String(e)});}}
-  const attempted = useRef(new Set<string>());
-  useEffect(() => {
-    if(running) return;
-    const r=rows.find(x=>x.pendingPdf?.bill_pdf_path&&!attempted.current.has(x.pendingPdf.bill_pdf_path));
-    if(!r?.pendingPdf?.bill_pdf_path)return;
-    attempted.current.add(r.pendingPdf.bill_pdf_path);
-    void retrySaved(r);
-  },[rows,state,running]);
   /** A bill saved with the "Save this bill to MeterGuard" button: the site is found from the bill's own account numbers. */
   async function manual(file: File) {
     setNotice({ kind: 'info', text: 'Bill received from the DISCO page — reading it…' });
@@ -370,9 +365,10 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
       <select value={disco} onChange={e => setDisco(e.target.value)}><option value="all">All DISCOs</option>{discos.map(d => <option key={d}>{d}</option>)}</select>
 
     </div>
+    <div className="mg-due-tools"><input aria-label="Filter site" placeholder="Search Site ID" value={siteSearch} onChange={e=>setSiteSearch(e.target.value)}/></div>
     {fetchTab==='pending' && ext && !running && <CaptchaDesk inline client={client} region={region} month={coverageMonth} queue={queue.filter(r=>!r.pendingPdf && r.site.id!==quick?.row.site.id)} all={scoped} isSaved={id=>savedIds.has(id)} ext={ext} operatorName={localStorage.getItem('mg_name')||''} process={deskProcess} onBusy={setDeskBusy} onExit={()=>{}}/>}
     <div className="table-wrap"><table className="mg-bill-table mg-due-table"><thead><tr><th>Site</th><th>DISCO</th><th>Reference / Consumer ID</th><th>Last bill in MeterGuard</th><th>Bill due</th><th>Fetch status</th><th /></tr></thead>
-      <tbody>{visibleRows.map(r => {
+      <tbody>{visibleRows.slice((page-1)*100,page*100).map(r => {
         const s = state[r.site.id];
         return <tr key={r.site.id} className={current === r.site.id ? 'mg-fetch-current' : ''}>
           <td><b>{r.site.site_code}</b><small>{r.site.grid ?? ''}</small></td>
@@ -385,11 +381,12 @@ export default function BillFetch({ client, region, sites, cycles, onSaved }: { 
           <td>{r.latestPdf ? <button type="button" className="photo-btn" onClick={()=>void openCoveragePdf(r.latestPdf!)}>{monthLabel(r.latestPdf.billing_month)} · View PDF</button> : '— no PDF'}</td>
           <td>{r.dueMonth ? monthLabel(r.dueMonth) : r.pendingPdf ? 'PDF saved' : r.lastMonth ? 'Not yet' : 'No bill PDF yet'}{r.missing > 1 && <small>{r.missing} bills behind</small>}</td>
           <td><span className={'mg-due-tag ' + ({ saved: 'ok', same: 'due', review: 'overdue', error: 'overdue' } as Record<string, string>)[s?.status ?? ''] }>{fetchTab==='saved'?'Saved':fetchTab==='missing'?'Missing reference':label[s?.status ?? 'pending']}</span>{s?.text && <small>{s.text}</small>}</td>
-          <td>{fetchTab==='saved' ? <span>Saved</span> : fetchTab==='missing' ? <span>Account required</span> : s?.file && s.status !== 'saved' ? <button type="button" className="photo-btn" onClick={() => download(r)}><Download size={14} /> PDF</button>
+          <td>{r.pendingPdf && fetchTab!=='missing' ? <button type="button" className="photo-btn" disabled={s?.status==='reading'||running||!!quick||deskBusy.includes(r.site.id)} onClick={()=>void retrySaved(r)}>{s?.status==='reading'?'Reading…':'Read saved PDF'}</button> : fetchTab==='saved' ? <span>Saved</span> : fetchTab==='missing' ? <span>Account required</span> : s?.file && s.status !== 'saved' ? <button type="button" className="photo-btn" onClick={() => download(r)}><Download size={14} /> PDF</button>
             : <button type="button" className="photo-btn" disabled={!ext || running || !!quick || !fetchable(r) || deskBusy.includes(r.site.id)} title={deskBusy.includes(r.site.id) ? 'Its CAPTCHA is shown above' : fetchable(r) ? '' : 'Enter the reference no. first'} onClick={() => quickFetch(r)}><Globe size={14} /> Fetch</button>}</td>
         </tr>;
       })}
         {!visibleRows.length && <tr><td colSpan={7} className="mg-bill-empty-row">No sites in this tab.</td></tr>}</tbody></table></div>
+    <div className="mg-due-tools"><button type="button" className="photo-btn" disabled={page<=1} onClick={()=>setListPage(page-1)}>Previous</button><span>{visibleRows.length} sites · Page {page} / {pageCount}</span><button type="button" className="photo-btn" disabled={page>=pageCount} onClick={()=>setListPage(page+1)}>Next</button></div>
     
     </>}
       {quick && <div className="overlay" style={{zIndex:60}} onMouseDown={e=>{if(e.target===e.currentTarget){setRow(quick.row.site.id,{status:'skipped',text:'Cancelled'});quickEnd(true);}}}>

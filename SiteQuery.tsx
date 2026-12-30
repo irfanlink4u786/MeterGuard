@@ -35,6 +35,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
   const [dlUrl, setDlUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [histNote, setHistNote] = useState('');
+  const [historyNeeded,setHistoryNeeded]=useState(false),[historyReading,setHistoryReading]=useState(false);
   const [err, setErr] = useState('');
 
   // Site search (RLS limits it to the signed-in user's regions).
@@ -53,6 +54,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
   }, [q, client]);
 
   async function fillHistory(s: Site, url: string, billMonth: string) {
+    setHistoryReading(true);
     try {
       setHistNote('Reading the monthly history printed on the bill…');
       const blob = await (await fetch(url)).blob();
@@ -63,15 +65,15 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
       setRows(rs => rs.map(r => { const h = hist.find(x => x.month === r.month); return h ? { ...r, billKwh: h.kwh, mdi: h.mdi, billRs: h.bill, payment: h.payment } : r; }));
       const have = new Set(rowsRef.current.map(r => r.month)), extra = hist.filter(h => !have.has(h.month));
       if (extra.length) setRows(rs => [...rs, ...extra.map(h => ({ month: h.month, hq: null, criteria: null, amount: null, billKwh: h.kwh, mdi: h.mdi, billRs: h.bill, payment: h.payment, status: null }))].sort((a, b) => b.month.localeCompare(a.month)));
-      setHistNote(`${hist.length} months read from the bill and saved.`);
-    } catch { setHistNote(''); }
+      setHistoryNeeded(false);setHistNote(`${hist.length} months read from the bill and saved.`);
+    } catch { setHistNote('Could not read bill history. Please retry.'); } finally {setHistoryReading(false);}
   }
 
   async function open(s: Site) {
     setSite(null);setRows([]);setAccounts([]);setCycles([]);setReadings([]);setRca([]);setRcaError('');
     const allowed=await client.from('mg_site_db').select('site_id').eq('site_id',s.site_code).maybeSingle();
     if(allowed.error||!allowed.data){setMatches([]);setErr(allowed.error?'Unable to verify CMPAK site scope.':'Site outside CMPAK billing scope.');return;}
-    setSite(s); setMatches([]); setQ(s.site_code); setErr(''); setBusy(true); setPdfUrl(null); setDlUrl(null); setHistNote('');
+    setSite(s); setMatches([]); setQ(s.site_code); setErr(''); setBusy(true); setPdfUrl(null); setDlUrl(null); setHistNote('');setHistoryNeeded(false);
     try {
       const from = START + '-01';
       const [acc, hq, master, cp, lines, cyc, rd, rc] = await Promise.all([
@@ -102,7 +104,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
         const [v, d] = await Promise.all([client.storage.from('meter-bills').createSignedUrl(latest.bill_pdf_path, 1800), client.storage.from('meter-bills').createSignedUrl(latest.bill_pdf_path, 1800, { download: name })]);
         setPdfUrl(v.data?.signedUrl ?? null); setDlUrl(d.data?.signedUrl ?? null);
         // Bills uploaded before the history reader existed: read the 12-month history from the PDF once and save it.
-        if (!(lines.data ?? []).length && v.data?.signedUrl) void fillHistory(s, v.data.signedUrl, latest.billing_month);
+        setHistoryNeeded(!(lines.data ?? []).length && !!v.data?.signedUrl);
       }
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   }
@@ -156,7 +158,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
       {busy ? <p className="mg-sq-hint">Loading site…</p> : <div className="mg-sq-grid">
         <div className="mg-sq-card">
           <h4>Monthly billing history</h4>
-          <p className="mg-sq-note">Billed units and amount per month: from the billing records, else read from the bill history table printed on the latest DISCO bill PDF.{histNote && <b> {histNote}</b>}</p>
+          <p className="mg-sq-note">Billed units and amount per month: from the billing records, else read from the bill history table printed on the latest DISCO bill PDF.{histNote && <b> {histNote}</b>}{historyNeeded&&pdfUrl&&site&&<button type="button" className="photo-btn" disabled={historyReading} onClick={()=>{const latest=cycles.find(x=>x.bill_pdf_path);if(latest)void fillHistory(site,pdfUrl,latest.billing_month)}}>{historyReading?'Reading…':'Read history from PDF'}</button>}</p>
           <div className="mg-sq-table"><table><thead><tr><th>Month</th><th>Bill kWh</th><th>Bill amount (Rs)</th><th>Criteria kWh</th><th>vs criteria</th><th>MDI</th><th className="mg-sq-barcol"></th></tr></thead>
             <tbody>{rows.map(r => { const c = r.criteria ?? limit; const kwh = r.hq ?? r.billKwh, amt = r.amount ?? r.payment ?? r.billRs; const pct = c && kwh != null ? (kwh / c - 1) * 100 : null; return <tr key={r.month} className={r.month < START ? 'old' : ''}>
               <td>{monthLabel(r.month)}</td><td><b>{fmt(kwh)}</b></td><td>{fmt(amt)}</td><td>{fmt(c)}</td>
@@ -171,7 +173,7 @@ export default function SiteQuery({ client, region }: { client: SupabaseClient; 
         <div className="mg-sq-card mg-sq-pdf">
           <h4><FileText size={16} /> Latest DISCO bill {latestBill ? '· ' + monthLabel(latestBill.billing_month.slice(0, 7)) : ''}</h4>
           {latestBill && <p className="mg-sq-note">Read {dateLabel(latestBill.reading_date)} · Issued {dateLabel(latestBill.issuance_date)} · Off-peak {fmt(latestBill.baseline_offpeak, 2)} · Peak {fmt(latestBill.baseline_peak, 2)} · MF {fmt(latestBill.multiplier, 2)} · Units {fmt(latestBill.last_billed_kwh)}</p>}
-          {pdfUrl ? <><div className="mg-sq-pdfbtns"><a className="photo-btn" href={pdfUrl} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open full screen</a>{dlUrl && <a className="photo-btn" href={dlUrl}><Download size={14} /> Download PDF</a>}</div><iframe title="Latest bill" src={pdfUrl} /></>
+          {pdfUrl ? <><div className="mg-sq-pdfbtns"><a className="photo-btn" href={pdfUrl} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open full screen</a>{dlUrl && <a className="photo-btn" href={dlUrl}><Download size={14} /> Download PDF</a>}</div><iframe title="Latest bill" src={pdfUrl} loading="lazy" /></>
             : <p className="mg-sq-hint">No bill PDF uploaded for this site yet. Upload it in DISCO Bills & Visit Plan.</p>}
         </div>
       </div>}
