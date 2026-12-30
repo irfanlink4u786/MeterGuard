@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { Camera, Pencil, MapPin, RotateCcw, Image as ImageIcon } from 'lucide-react';
 import type { Register } from './meterPhoto';
@@ -29,6 +29,11 @@ export default function ReadingSnapForm(p: {
 }) {
   const [forecastOpen, setForecastOpen] = useState(false);
   const [photoError, setPhotoError] = useState('');
+  const [reading, setReading] = useState<Register | null>(null);
+  const [ocrNotes, setOcrNotes] = useState<Partial<Record<Register,string>>>({});
+  const scanLock=useRef(false), alive=useRef(true);
+  const latest=useRef(p);latest.current=p;
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[]);
   const site = p.sites.find(s => s.id === p.selected);
   const [history, setHistory] = useState<{ month: string; kwh: number }[]>([]);
   useEffect(() => {
@@ -52,10 +57,29 @@ export default function ReadingSnapForm(p: {
     if (!['image/jpeg','image/png','image/webp','image/heic'].includes(file.type) || file.size > 8*1024*1024 || !file.size) {
       setPhotoError('Use JPG, PNG, WebP or HEIC photos up to 8 MB. The previous attachment is retained.'); return;
     }
-    setPhotoError('');
+    setPhotoError('');setOcrNotes(v=>({...v,[r]:''}));
     // Keep the original file untouched. No image decoding, OCR, compression, or server call.
     p.setStamp(null);
     void p.setPhoto(r, file);
+  }
+
+  async function readPhoto(r: Register) {
+    if (scanLock.current || p.busy || !p.photos[r]) return;
+    const file=p.photos[r]!, before=p.values[r], siteId=p.selected;
+    scanLock.current=true;setReading(r);setOcrNotes(v=>({...v,[r]:'Reading display…'}));
+    try {
+      const {readMeterDisplay,codeRegister}=await import('./meterPhoto');
+      const result=await readMeterDisplay(file);
+      const now=latest.current;
+      if(!alive.current||now.photos[r]!==file||now.selected!==siteId||now.busy)return;
+      const other=codeRegister(result.code);
+      if(other&&other!==r){setOcrNotes(v=>({...v,[r]:'Register code does not match. Check the photo.'}));return;}
+      if(result.kwh==null){setOcrNotes(v=>({...v,[r]:'Display not clear. Enter the reading manually.'}));return;}
+      if(!before&&now.values[r]===before){now.setValue(r,String(result.kwh));now.setEdited(now.edited.filter(x=>x!==r));}
+      setOcrNotes(v=>({...v,[r]:`OCR suggests ${result.kwh} kWh — verify against the meter.`}));
+    } catch {
+      if(alive.current&&latest.current.photos[r]===file)setOcrNotes(v=>({...v,[r]:'OCR unavailable for this photo. Enter the reading manually.'}));
+    } finally {scanLock.current=false;if(alive.current)setReading(null);}
   }
 
   const num = (r: Register) => (p.values[r] === '' ? null : Number(p.values[r]));
@@ -85,7 +109,7 @@ export default function ReadingSnapForm(p: {
       </div>}
     </section>
 
-    <small className="rf-hint">Attach original meter photos and enter all three readings manually.</small>
+    <small className="rf-hint">Attach original photos. Enter readings or tap OCR to read the display.</small>
     {photoError && <div className="rf-error" role="alert">{photoError}</div>}
     <section className="rf-snaps">
       {REG.map(R => {
@@ -97,7 +121,8 @@ export default function ReadingSnapForm(p: {
             <label className="rf-gal" title="Choose from gallery"><ImageIcon size={16} /><span>Gallery</span>
               <input type="file" accept="image/*" hidden disabled={p.busy} onChange={e => { snap(R.key, e.target.files?.[0] ?? null); e.target.value = ''; }} /></label>
           </div>
-          {has && <small className="rf-note">✓ Photo attached · {(p.photos[R.key]!.size / 1048576).toFixed(1)} MB</small>}
+          {has && <div className="rf-note"><span>✓ Photo attached · {(p.photos[R.key]!.size / 1048576).toFixed(1)} MB</span> <button type="button" className="photo-btn" disabled={p.busy||reading!==null} onClick={()=>void readPhoto(R.key)}>{reading===R.key?'Reading…':'OCR'}</button></div>}
+          {ocrNotes[R.key] && <small className="rf-note" role="status">{ocrNotes[R.key]}</small>}
           <div className="rf-value">
             <input type="number" step="any" inputMode="decimal" value={p.values[R.key]} placeholder="Enter reading (kWh)" disabled={p.busy}
               onChange={e => { p.setValue(R.key, e.target.value); p.setEdited([...new Set([...p.edited, R.key])]); }} />
