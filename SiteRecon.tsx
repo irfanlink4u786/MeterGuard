@@ -182,10 +182,20 @@ function CycleKpis({row:r, perf, perfLoading, history, reads}:{row:Row;perf:Perf
  const date=(v:number)=>day(new Date(v).toISOString());
  const schedule=(a:number,b:number,done:boolean)=>date(a)+' – '+date(b)+' · '+(done?'Completed':Date.now()>b+D?'Overdue':Date.now()>=a?'Due':'Upcoming');
  const tile=(label:string,body:React.ReactNode)=><div style={{border:'1px solid #cde0d8',borderRadius:10,padding:10,minWidth:0,background:'#f5faf7'}}><strong style={{fontSize:12,color:'#0b6851'}}>{label}</strong><div style={{fontSize:13,lineHeight:1.5,marginTop:5,overflowWrap:'anywhere'}}>{body}</div></div>;
- return <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,220px),1fr))',gap:8,marginTop:10}}>
- {perf?<PerformanceCard perf={perf} loading={perfLoading}/>:tile('SECURITY INTERVENTION EFFECTIVENESS',result&&result.after!=null?<><b>{n2(result.before)} → {n2(result.after)} kWh/h</b><br/><span style={{color:reduction!=null&&reduction>0?'#0b6b34':reduction!=null&&reduction<0?'#b0122f':'#475569'}}>{reduction==null?'Zero baseline':reduction>0?n2(reduction)+'% reduced':reduction<0?n2(-reduction)+'% increased':'No change'}</span><br/><small>{reduction!=null&&reduction>0?'Positive improvement — supervisor appreciation subject to verified illegal connection removal.':'Compare visit evidence before closure.'}</small></>:'Awaiting valid bill and two visits')}
- {tile('SUGGESTED VISIT DATES',start!=null&&end!=null&&end-start>=14*D?<><b>1st: {date(start+4*D)}</b><br/>{schedule(start+D,start+7*D,!!r.v1)}<br/><b>2nd: {date(end-4*D)}</b><br/>{schedule(end-7*D,end-D,!!r.v2)}<br/><small>Next reading: {date(end)}{r.nextEstimated?' (estimated)':''}</small></>:'Awaiting valid billing dates')}
- {tile('FORECAST VS ACTUAL NEXT BILL',previous?<><b>{n0(previous.forecast)} kWh forecast</b><br/>Actual: {actual==null?'Awaiting billed units':n0(Number(actual))+' kWh'}<br/>{actual!=null&&<span>Variance: {n0(Number(actual)-previous.forecast)} kWh {previous.forecast>0?'('+pct(Number(actual),previous.forecast)+')':''}</span>}<br/><small>Previous cycle · reconstructed from valid visit readings</small>{current&&<><br/>Current forecast: {n0(current.forecast)} kWh</>}</>:current?<><b>{n0(current.forecast)} kWh</b><br/>Awaiting next bill<br/><small>{current.after==null?'Based on first visit · second visit optional':'Updated using second visit'}</small></>:'Awaiting last bill and one valid visit')}
+ const ft=TONE[r.tone];
+ return <div className="recon-kpi2" style={{padding:'0 clamp(12px,2.4vw,24px) 14px'}}><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,300px),1fr))',gap:10}}>
+ {perf?<PerformanceCard perf={perf} loading={perfLoading}/>:tile('IMPROVEMENT AFTER 2ND VISIT',result&&result.after!=null?<><b>{n2(result.before)} → {n2(result.after)} kWh/h</b><br/><span style={{color:reduction!=null&&reduction>0?'#0b6b34':reduction!=null&&reduction<0?'#b0122f':'#475569'}}>{reduction==null?'Zero baseline':reduction>0?n2(reduction)+'% reduced':reduction<0?n2(-reduction)+'% increased':'No change'}</span><br/><small>{reduction!=null&&reduction>0?'Positive improvement — supervisor appreciation subject to verified illegal connection removal.':'Compare visit evidence before closure.'}</small></>:r.v1?'Awaiting 2nd visit':'Awaiting 1st and 2nd visit')}
+ <div style={{border:`1px solid ${ft.edge}`,borderRadius:10,padding:12,minWidth:0,background:ft.bg,overflowWrap:'anywhere'}}>
+  <strong style={{fontSize:12,color:ft.ink}}>NEXT BILL FORECAST</strong>
+  <div style={{fontSize:13,lineHeight:1.5,marginTop:5}}>{r.expected==null?<b>{r.note||'Awaiting visit'}</b>:<>
+   <b style={{fontSize:20,color:ft.ink}}>{n0(r.expected)} kWh</b> <span>PKR ≈ {n0(r.expected*PKR_PER_KWH)}</span><br/>
+   {r.cmp.length>0&&<><b>{r.cmp.map(c=>`${c.pct} vs ${c.label}`).join(' · ')}</b><br/></>}
+   {r.v2&&r.rate!=null&&<span>Full month at the latest rate ≈ <b>{n0(r.rate*720)} kWh</b></span>}
+  </>}
+  {previous&&actual!=null&&<div>Last cycle: forecast {n0(previous.forecast)}, actual {n0(Number(actual))} kWh{previous.forecast>0?` (${pct(Number(actual),previous.forecast)})`:''}</div>}</div>
+ </div>
+ </div>
+ {start!=null&&end!=null&&end-start>=14*D&&<p style={{margin:'8px 2px 0',fontSize:12,color:'#4b5a52'}}>Visit dates: 1st {schedule(start+D,start+7*D,!!r.v1)} | 2nd {schedule(end-7*D,end-D,!!r.v2)} | Next reading {date(end)}{r.nextEstimated?' (estimated)':''}</p>}
  </div>;
 }
 
@@ -267,15 +277,15 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
   const k = {
     bills: scoped.filter(r => r.hasBill).length, v1: scoped.filter(r => r.v1).length, v2: scoped.filter(r => r.v2).length,
     exp: withExp.reduce((s, r) => s + r.expected!, 0), last: withExp.reduce((s, r) => s + r.lastBilled!, 0),
-    high: scoped.filter(r => r.tone === 'high').length, disco: scoped.filter(r => r.tone === 'disco').length,
   };
+  const verdicts = scoped.map(r => performanceOf(r, actions.state === 'error' ? null : actions.bySite.get(r.site.site_code) ?? [])?.verdict);
+  const nV = (v: Perf['verdict']) => verdicts.filter(x => x === v).length;
   const kpis = [
     { label: 'BILLS LOADED', value: `${n0(k.bills)} / ${n0(scoped.length)}`, sub: 'last bill reading = R0', c: ['#e6f6f2', '#0b6851', '#cdebe3'] },
     { label: '1ST VISIT DONE', value: n0(k.v1), sub: k.bills ? `${Math.round(100 * scoped.filter(r => r.hasBill && r.v1).length / k.bills)}% of billed sites` : 'after the bill', c: ['#e6f2f9', '#0a4f73', '#cbe2f0'] },
     { label: '2ND VISIT DONE', value: n0(k.v2), sub: 'optional unless flagged', c: ['#eef6e8', '#2a5f1b', '#d6e9cb'] },
-    { label: 'EXPECTED NEXT BILLS', value: n0(k.exp), sub: `kWh · last bills ${n0(k.last)}`, c: ['#fdf0e3', '#8a4b00', '#f3d8bb'] },
-    { label: 'ABOVE HQ / RMS', value: n0(k.high), sub: 'visit or revise criteria', c: ['#fbe8ec', '#8f0f28', '#f2c9d2'] },
-    { label: 'BILL > METER', value: n0(k.disco), sub: 'raise with the DISCO', c: ['#e7eefc', '#173f86', '#c9d8f5'] },
+    { label: 'IMPROVED AFTER VISIT', value: actions.state === 'loading' ? '…' : n0(nV('Improved') + nV('Partly improved')), sub: `not improved ${n0(nV('Not improved'))} · no excess ${n0(nV('No excess found'))} · not evaluated ${n0(nV('Cannot evaluate'))}`, c: ['#e3f4e9', '#0f5c31', '#bfe3cc'] },
+    { label: 'NEXT BILL FORECAST', value: n0(k.exp), sub: `kWh · last bills ${n0(k.last)}${k.last > 0 ? ` (${pct(k.exp, k.last)})` : ''}`, c: ['#fdf0e3', '#8a4b00', '#f3d8bb'] },
   ];
 
   const exportCsv = () => {
@@ -335,7 +345,7 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
     {view === 'never' ? <NeverVisited rows={scoped} readings={readings} regionName={regionName} onEvidence={id => setOpen(id)} />
     : view === 'visits' ? <AllVisits rows={scoped} readings={readings} cycles={cycles} regionName={regionName} onEvidence={id => setOpen(id)} />
     : view === 'forecast' ? <ForecastActual rows={scoped} readings={readings} cycles={cycles} regionName={regionName} onEvidence={id => setOpen(id)} /> : <>
-    <div className="recon-kpis">{kpis.map(x => <div key={x.label} style={{ background: x.c[0], borderColor: x.c[2] }}><span style={{ color: x.c[1] }}>{x.label}</span><b>{x.value}</b><small>{x.sub}</small></div>)}</div>
+    <div className="recon-kpis" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))' }}>{kpis.map(x => <div key={x.label} style={{ background: x.c[0], borderColor: x.c[2] }}><span style={{ color: x.c[1] }}>{x.label}</span><b>{x.value}</b><small>{x.sub}</small></div>)}</div>
     <div className="recon-chips">{FILTERS.map(f => { const on = f.key === filter; return <button type="button" key={f.key} onClick={() => setFilter(f.key)} className={on ? 'on' : ''}><i style={{ background: TONE[f.tone].head }} />{f.label} <b>{n0(scoped.filter(f.test).length)}</b></button>; })}</div>
 
     <div className="recon-list">
@@ -345,19 +355,11 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
           <span className="recon-status" style={{ background: t.bg, color: t.ink }}>{r.status}</span>
           <button type="button" className="recon-evidence" onClick={() => setOpen(r.site.id)}>View evidence</button>
         </header>
-        <div className="recon-tiles">
+        <div className="recon-tiles" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))' }}>
           {r.steps.map(s => <div key={s.label} className={'recon-tile' + (s.done ? ' done' : '')}>
             <div className="recon-tile-head"><span>{s.label}</span><span>{s.date}</span></div>
             <div className="recon-tile-body"><b style={{ color: s.done ? '#10261b' : s.ink || '#4b5a52' }}>{s.big}</b><span>{s.line1}</span><strong style={{ color: s.done ? s.ink || '#0b6b34' : s.ink || '#3d5246' }}>{s.line2}</strong></div>
           </div>)}
-          <div className="recon-tile recon-exp" style={{ background: t.bg, borderColor: t.edge }}>
-            <div className="recon-tile-head" style={{ background: t.head, color: '#fff' }}><span>EXPECTED NEXT BILL</span></div>
-            <div className="recon-tile-body">
-              <div className="recon-exp-num"><b>{r.expected == null ? '—' : n0(r.expected)}</b><em>kWh</em></div>
-              <span>{r.expected == null ? r.note : `${r.v2 ? '2 visits' : '1 visit'} · PKR ≈ ${n0(r.expected * PKR_PER_KWH)}`}</span>
-              {r.cmp.map(c => <div key={c.label} className="recon-cmp"><span>vs {c.label} <b>{n0(c.value)}</b></span><b style={{ color: c.ink }}>{c.pct}</b></div>)}
-            </div>
-          </div>
         </div>
         <CycleKpis row={r} perf={performanceOf(r, actions.state === 'error' ? null : actions.bySite.get(r.site.site_code) ?? [])} perfLoading={actions.state === 'loading'} history={cycles.filter(c=>String(c.site_id)===String(r.site.id))} reads={readings.filter(v=>String(v.site_id)===String(r.site.id)&&!String(v.id).startsWith('bill-'))}/>
       </article>; })}

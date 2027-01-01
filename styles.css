@@ -200,7 +200,7 @@ select:focus,input:focus,textarea:focus{border-color:#2ab592;box-shadow:0 0 0 3p
 .recon-chips i{width:10px;height:10px;border-radius:50%}
 .recon-list{display:flex;flex-direction:column;gap:16px}
 .recon-card{background:#fff;border:2px solid;border-radius:20px;overflow:hidden;box-shadow:0 4px 14px rgba(40,20,60,.06)}
-.recon-card header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:14px 22px;background:#faf8fc;border-bottom:1px solid #e6f1ee}
+.recon-card header{height:auto;display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:14px 22px;background:#faf8fc;border-bottom:1px solid #e6f1ee}
 .recon-site{font-family:Manrope,'DM Sans',sans-serif;font-size:28px;color:#10261b}
 .recon-meta{font-size:16px;font-weight:700;color:#2b3d33}
 .recon-status{margin-left:auto;padding:10px 16px;border-radius:12px;font-size:16px;font-weight:800}

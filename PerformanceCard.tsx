@@ -12,10 +12,10 @@ const n2 = (v: number | null) => v == null ? '—' : v.toLocaleString('en-PK', {
 /** Small result card, shown on a site only after its 2nd visit. Hover shows the full logic. */
 export default function PerformanceCard({ perf: p, loading }: { perf: Perf; loading: boolean }) {
   const t = LOOK[p.verdict];
-  return <div title={loading ? undefined : [p.summary, ...p.reasons, p.next].join('\n')} style={{ border: `1px solid ${t.edge}`, borderRadius: 10, padding: 10, minWidth: 0, background: t.bg, overflowWrap: 'anywhere' }}>
-    <strong style={{ fontSize: 12, color: t.ink }}>PERFORMANCE AFTER 2ND VISIT</strong>
+  return <div title={loading ? undefined : [p.summary, ...p.reasons, p.next].join('\n')} style={{ border: `1px solid ${t.edge}`, borderRadius: 10, padding: 12, minWidth: 0, background: t.bg, overflowWrap: 'anywhere' }}>
+    <strong style={{ fontSize: 12, color: t.ink }}>IMPROVEMENT AFTER 2ND VISIT</strong>
     {loading ? <div style={{ fontSize: 13, marginTop: 5 }}>Loading…</div> : <div style={{ fontSize: 13, lineHeight: 1.5, marginTop: 5 }}>
-      <b style={{ fontSize: 17, color: t.ink }}>{p.verdict}{p.provisional ? ' (provisional)' : ''}</b><br />
+      <b style={{ fontSize: 20, color: t.ink }}>{p.verdict}{p.provisional ? ' (provisional)' : ''}</b><br />
       <b>{n2(p.before)} → {n2(p.after)} kWh/h</b>{p.change != null && <span> ({p.change > 0 ? '+' : ''}{n2(p.change)}%)</span>}<br />
       <span>{p.short}</span>
     </div>}
