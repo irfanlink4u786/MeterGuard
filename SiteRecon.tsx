@@ -298,13 +298,14 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
   // Less / extra units are totalled only where the two visits can be compared fairly.
   const comparable = perfs.filter(p => p.verdict !== 'Cannot evaluate'), doubtful = comparable.filter(p => p.baselineDoubt).length;
   const unitDiffs = comparable.filter(p => !p.baselineDoubt).map(p => unitsChange(p) ?? 0);
-  const less = unitDiffs.filter(u => u < 0), extra = unitDiffs.filter(u => u > 0), unitLine = (a: number[], sign: string) => `${n0(a.length)} ${a.length === 1 ? 'site' : 'sites'}${a.length ? `, ${sign}${n0(Math.abs(a.reduce((s, u) => s + u, 0)))} kWh/month` : ''}`;
+  const less = unitDiffs.filter(u => u < 0), extra = unitDiffs.filter(u => u > 0), unitLine = (a: number[], sign: string) => a.length ? `${sign}${n0(Math.abs(a.reduce((s, u) => s + u, 0)))}/month (${n0(a.length)} ${a.length === 1 ? 'site' : 'sites'})` : 'none';
   const nV = (v: Perf['verdict']) => verdicts.filter(x => x === v).length;
   const kpis = [
     { label: 'BILLS LOADED', value: `${n0(k.bills)} / ${n0(scoped.length)}`, sub: 'last bill reading = R0', c: ['#e6f6f2', '#0b6851', '#cdebe3'] },
     { label: '1ST VISIT DONE', value: n0(k.v1), sub: k.bills ? `${Math.round(100 * scoped.filter(r => r.hasBill && r.v1).length / k.bills)}% of billed sites` : 'after the bill', c: ['#e6f2f9', '#0a4f73', '#cbe2f0'] },
     { label: '2ND VISIT DONE', value: n0(k.v2), sub: 'optional unless flagged', c: ['#eef6e8', '#2a5f1b', '#d6e9cb'] },
-    { label: 'IMPROVED? (1ST → 2ND VISIT)', value: actions.state === 'loading' ? '…' : `YES ${n0(nV('Improved') + nV('Partly improved'))} / NO ${n0(nV('Not improved'))}`, sub: `▼ Less units: ${unitLine(less, '−')}\n▲ Extra units: ${unitLine(extra, '+')}\n${doubtful ? `${n0(doubtful)} ${doubtful === 1 ? 'site' : 'sites'} not counted: bill reading doubtful\n` : ''}${n0(nV('No excess found'))} not high before · ${n0(nV('Cannot evaluate'))} not yet known`, c: ['#e3f4e9', '#0f5c31', '#bfe3cc'] },
+    { label: 'IMPROVED? (1ST → 2ND VISIT)', wide: true, value: actions.state === 'loading' ? '…' : <><span className="recon-yes">YES {n0(nV('Improved') + nV('Partly improved'))}</span><span className="recon-no">NO {n0(nV('Not improved'))}</span></>,
+      sub: <><strong style={{ color: '#8f0f28' }}>▲ Extra units: {unitLine(extra, '+')}</strong><br /><strong style={{ color: '#0f5c31' }}>▼ Less units: {unitLine(less, '−')}</strong><br />{n0(nV('Cannot evaluate'))} need another reading · {n0(nV('No excess found'))} were not high{doubtful > 0 && <><br />{n0(doubtful)} {doubtful === 1 ? 'site' : 'sites'} not in units: doubtful bill reading</>}</>, c: ['#e3f4e9', '#0f5c31', '#bfe3cc'] },
     { label: 'NEXT BILL FORECAST', value: n0(k.exp), sub: `kWh · last bills ${n0(k.last)}${k.last > 0 ? ` (${pct(k.exp, k.last)})` : ''}`, c: ['#fdf0e3', '#8a4b00', '#f3d8bb'] },
   ];
 
@@ -318,7 +319,12 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
 
   const openRow = rows.find(r => r.site.id === open) ?? null;
   return <section className="recon">
-    <style>{`@media (max-width: 767px) {
+    <style>{`.recon .recon-kpis5 {grid-template-columns:repeat(auto-fit,minmax(145px,1fr));grid-auto-flow:dense}
+.recon .recon-kpis5 .recon-wide {grid-column:span 2}
+.recon .recon-kpis5 .recon-yes,.recon .recon-kpis5 .recon-no {display:inline-block;font-size:inherit!important;letter-spacing:0;color:#0f5c31;margin-right:16px}
+.recon .recon-kpis5 .recon-no {color:#8f0f28;margin-right:0}
+@media (min-width: 1100px) {.recon .recon-kpis5 {grid-template-columns:1fr .8fr .8fr 1.9fr 1.1fr}.recon .recon-kpis5 .recon-wide {grid-column:auto}}
+@media (max-width: 767px) {
 .recon {min-width:0;max-width:100%;padding:12px!important;box-sizing:border-box}
 .recon .recon-head {display:flex;flex-direction:column;align-items:stretch;gap:12px;margin-bottom:12px}
 .recon .recon-eyebrow {font-size:10px!important;letter-spacing:.05em;line-height:1.4}
@@ -365,7 +371,7 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
     {view === 'never' ? <NeverVisited rows={scoped} readings={readings} regionName={regionName} onEvidence={id => setOpen(id)} />
     : view === 'visits' ? <AllVisits rows={scoped} readings={readings} cycles={cycles} regionName={regionName} onEvidence={id => setOpen(id)} />
     : view === 'forecast' ? <ForecastActual rows={scoped} readings={readings} cycles={cycles} regionName={regionName} onEvidence={id => setOpen(id)} /> : <>
-    <div className="recon-kpis" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(145px,1fr))' }}>{kpis.map(x => <div key={x.label} style={{ background: x.c[0], borderColor: x.c[2] }}><span style={{ color: x.c[1] }}>{x.label}</span><b>{x.value}</b><small style={{ whiteSpace: 'pre-line' }}>{x.sub}</small></div>)}</div>
+    <div className="recon-kpis recon-kpis5">{kpis.map(x => <div key={x.label} className={'wide' in x ? 'recon-wide' : undefined} style={{ background: x.c[0], borderColor: x.c[2] }}><span style={{ color: x.c[1] }}>{x.label}</span><b>{x.value}</b><small>{x.sub}</small></div>)}</div>
     <div className="recon-chips">{FILTERS.map(f => { const on = f.key === filter; return <button type="button" key={f.key} onClick={() => setFilter(f.key)} className={on ? 'on' : ''}><i style={{ background: TONE[f.tone].head }} />{f.label} <b>{n0(scoped.filter(f.test).length)}</b></button>; })}</div>
 
     <div className="recon-list">
