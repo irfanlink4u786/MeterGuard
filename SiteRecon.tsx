@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import AllVisits from './AllVisits';
 import NeverVisited from './NeverVisited';
 import ForecastActual from './ForecastActual';
+import PerformanceCard from './PerformanceCard';
+import { evaluate, type Perf, type PerfAction } from './performance';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { dayIn, monthBefore, nextOnDay, useReadingDays, type ReadingDay } from './readingDates';
 
@@ -48,7 +50,19 @@ type Row = {
   r0At: number | null; r0: number | null; v1: ReconReading | null; v2: ReconReading | null; nextAt: number | null; nextEstimated: boolean;
   usedSoFar: number | null; rate: number | null; rateBasis: string; hoursLeft: number | null; expected: number | null; expectedReading: number | null;
   hq: number | null; rmsHour: number | null; lastBilled: number | null; lastDiscoAt?: number | null; monthReadAt?: number | null; status: string; tone: Tone; steps: Step[]; cmp: Cmp[]; note: string; sort: number;
+  start: ReconReading | null; stale: boolean;
 };
+
+/** Performance card figures: only once the 2nd visit is done. */
+export function performanceOf(r: Row, actions: PerfAction[] | null): Perf | null {
+  if (!r.v1 || !r.v2) return null;
+  const num = (v: number | null | undefined) => v == null ? null : Number(v);
+  const point = (v: ReconReading) => ({ at: Date.parse(v.reading_at), total: Number(v.total_register), peak: num(v.peak) });
+  const start = r.r0At != null && r.r0 != null ? { at: r.r0At, total: r.r0, peak: num(r.cycle?.baseline_peak) } : r.start ? point(r.start) : null;
+  const baselineDoubt = r.stale ? 'The starting bill is reference only, so the "before" rate is approximate.'
+    : r.hasBill && r.lastBilled === 0 ? 'The last bill shows 0 units, so its reading may be old and the "before" rate too high.' : null;
+  return evaluate({ start, v1: point(r.v1), v2: point(r.v2), mf: r.mf, hqHour: r.hq != null ? r.hq / 720 : null, rmsHour: r.rmsHour, baselineDoubt, actions });
+}
 
 export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle | null, rmsHour: number | null, m: Master | undefined, now: number, rd: ReadingDay | null): Row {
   const mf = Number(cycle?.multiplier) || 1;
@@ -138,7 +152,7 @@ export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle 
     const d = expected / value! - 1;
     return { label, value: value!, pct: pct(expected, value!), ink: d > 0.1 ? '#b0122f' : d > 0 ? '#9a5200' : d < -0.1 && label === 'last bill' ? '#1d4b9b' : '#0b6b34' };
   });
-  return { site, co: m?.cluster_owner || site.cluster_owner || '—', gtl: m?.ms_gtl || '—', hasBill, cycle, mf, r0At, r0, v1, v2, nextAt, nextEstimated, usedSoFar, rate, rateBasis, hoursLeft, expected, expectedReading, hq, rmsHour, lastBilled, status, tone, steps: [s1, s2, s3, s4], cmp, note, sort };
+  return { site, co: m?.cluster_owner || site.cluster_owner || '—', gtl: m?.ms_gtl || '—', hasBill, cycle, mf, r0At, r0, v1, v2, nextAt, nextEstimated, usedSoFar, rate, rateBasis, hoursLeft, expected, expectedReading, hq, rmsHour, lastBilled, status, tone, steps: [s1, s2, s3, s4], cmp, note, sort, start, stale };
 }
 
 function CycleKpis({row:r, history, reads}:{row:Row;history:ReconCycle[];reads:ReconReading[]}) {
@@ -169,7 +183,7 @@ function CycleKpis({row:r, history, reads}:{row:Row;history:ReconCycle[];reads:R
  const schedule=(a:number,b:number,done:boolean)=>date(a)+' – '+date(b)+' · '+(done?'Completed':Date.now()>b+D?'Overdue':Date.now()>=a?'Due':'Upcoming');
  const tile=(label:string,body:React.ReactNode)=><div style={{border:'1px solid #cde0d8',borderRadius:10,padding:10,minWidth:0,background:'#f5faf7'}}><strong style={{fontSize:12,color:'#0b6851'}}>{label}</strong><div style={{fontSize:13,lineHeight:1.5,marginTop:5,overflowWrap:'anywhere'}}>{body}</div></div>;
  return <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,220px),1fr))',gap:8,marginTop:10}}>
- {tile('SECURITY INTERVENTION EFFECTIVENESS',result&&result.after!=null?<><b>{n2(result.before)} → {n2(result.after)} kWh/h</b><br/><span style={{color:reduction!=null&&reduction>0?'#0b6b34':reduction!=null&&reduction<0?'#b0122f':'#475569'}}>{reduction==null?'Zero baseline':reduction>0?n2(reduction)+'% reduced':reduction<0?n2(-reduction)+'% increased':'No change'}</span><br/><small>{reduction!=null&&reduction>0?'Positive improvement — supervisor appreciation subject to verified illegal connection removal.':'Compare visit evidence before closure.'}</small></>:'Awaiting valid bill and two visits')}
+ {!r.v2&&tile('SECURITY INTERVENTION EFFECTIVENESS',result&&result.after!=null?<><b>{n2(result.before)} → {n2(result.after)} kWh/h</b><br/><span style={{color:reduction!=null&&reduction>0?'#0b6b34':reduction!=null&&reduction<0?'#b0122f':'#475569'}}>{reduction==null?'Zero baseline':reduction>0?n2(reduction)+'% reduced':reduction<0?n2(-reduction)+'% increased':'No change'}</span><br/><small>{reduction!=null&&reduction>0?'Positive improvement — supervisor appreciation subject to verified illegal connection removal.':'Compare visit evidence before closure.'}</small></>:'Awaiting valid bill and two visits')}
  {tile('SUGGESTED VISIT DATES',start!=null&&end!=null&&end-start>=14*D?<><b>1st: {date(start+4*D)}</b><br/>{schedule(start+D,start+7*D,!!r.v1)}<br/><b>2nd: {date(end-4*D)}</b><br/>{schedule(end-7*D,end-D,!!r.v2)}<br/><small>Next reading: {date(end)}{r.nextEstimated?' (estimated)':''}</small></>:'Awaiting valid billing dates')}
  {tile('FORECAST VS ACTUAL NEXT BILL',previous?<><b>{n0(previous.forecast)} kWh forecast</b><br/>Actual: {actual==null?'Awaiting billed units':n0(Number(actual))+' kWh'}<br/>{actual!=null&&<span>Variance: {n0(Number(actual)-previous.forecast)} kWh {previous.forecast>0?'('+pct(Number(actual),previous.forecast)+')':''}</span>}<br/><small>Previous cycle · reconstructed from valid visit readings</small>{current&&<><br/>Current forecast: {n0(current.forecast)} kWh</>}</>:current?<><b>{n0(current.forecast)} kWh</b><br/>Awaiting next bill<br/><small>{current.after==null?'Based on first visit · second visit optional':'Updated using second visit'}</small></>:'Awaiting last bill and one valid visit')}
  </div>;
@@ -186,6 +200,24 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
   const [open, setOpen] = useState<string | null>(null);
   const [view, setView] = useState<'recon' | 'visits' | 'never' | 'forecast'>('recon');
   const readingDay = useReadingDays(client, regionName, cycles);
+  // Security actions from the Action Tracker, by site code: the performance card credits only logged actions.
+  const [actions, setActions] = useState<{ state: 'loading' | 'ready' | 'error'; bySite: Map<string, PerfAction[]> }>({ state: 'loading', bySite: new Map() });
+  useEffect(() => {
+    let live = true; setActions({ state: 'loading', bySite: new Map() });
+    (async () => {
+      if (!client) { if (live) setActions({ state: 'error', bySite: new Map() }); return; }
+      const bySite = new Map<string, PerfAction[]>();
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await client.from('mg_action_taken').select('site_id,action_type,action_date,details').eq('sub_region', regionName).order('action_date', { ascending: false }).order('site_id').order('action_type').range(from, from + 999);
+        if (!live) return;
+        if (error) { setActions({ state: 'error', bySite: new Map() }); return; }
+        for (const a of (data ?? []) as PerfAction[]) { const k = String(a.site_id), l = bySite.get(k) || []; l.push(a); bySite.set(k, l); }
+        if (!data || data.length < 1000) break;
+      }
+      setActions({ state: 'ready', bySite });
+    })();
+    return () => { live = false; };
+  }, [client, regionName]);
 
   const rows = useMemo(() => {
     const now = Date.now();
@@ -327,6 +359,7 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
             </div>
           </div>
         </div>
+        {(() => { const perf = performanceOf(r, actions.state === 'error' ? null : actions.bySite.get(r.site.site_code) ?? []); return perf && <PerformanceCard perf={perf} actionsState={actions.state} pkrPerKwh={PKR_PER_KWH} />; })()}
         <CycleKpis row={r} history={cycles.filter(c=>String(c.site_id)===String(r.site.id))} reads={readings.filter(v=>String(v.site_id)===String(r.site.id)&&!String(v.id).startsWith('bill-'))}/>
       </article>; })}
       {!list.length && <p className="recon-empty">No sites match this filter.</p>}
