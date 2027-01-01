@@ -140,9 +140,12 @@ export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle 
   };
   const s2 = v1 ? visitStep('1ST VISIT', v1, baseAt, base) : { label: '1ST VISIT', date: 'pending', big: 'Not done', line1: 'needed for a projection', line2: 'visit now', done: false, ink: '#b0122f' };
   const overdue = v1 && now - Date.parse(v1.reading_at) > 12 * 24 * H;
+  // Once the bill date has passed, the 2nd visit is due before the next monthly reading instead.
+  const billPassed = nextAt != null && day(new Date(nextAt).toISOString()) !== day(new Date(now).toISOString()) && nextAt < now;
+  const visitBy = billPassed ? nextOnDay(rd?.day ?? new Date(nextAt! + 5 * H).getUTCDate(), now) : nextAt;
   const s3 = v2 ? visitStep('2ND VISIT', v2, Date.parse(v1!.reading_at), Number(v1!.total_register))
     : !v1 ? { label: '2ND VISIT', date: '—', big: '—', line1: 'after the 1st visit', line2: '', done: false }
-    : flagged ? { label: '2ND VISIT', date: overdue ? 'overdue' : 'advised', big: overdue ? 'Visit now' : 'Advised', line1: 'to confirm the rate', line2: nextAt ? 'before ' + day(new Date(nextAt).toISOString()) : '', done: false, ink: overdue ? '#b0122f' : '#8a4b00' }
+    : flagged ? { label: '2ND VISIT', date: overdue ? 'overdue' : 'advised', big: overdue ? 'Visit now' : 'Advised', line1: billPassed ? `to confirm the rate · upload the ${day(new Date(nextAt!).toISOString())} bill` : 'to confirm the rate', line2: visitBy ? 'before ' + day(new Date(visitBy).toISOString()) : '', done: false, ink: overdue ? '#b0122f' : '#8a4b00' }
     : { label: '2ND VISIT', date: 'optional', big: 'Not needed', line1: tone === 'ok' ? 'on track after the 1st visit' : 'optional', line2: tone === 'ok' ? 'OK' : '', done: false, ink: '#0b6b34' };
   const daysLeft = nextAt != null ? Math.round((nextAt - now) / (24 * H)) : null;
   const s4: Step = nextAt == null ? { label: 'NEXT BILL', date: '—', big: '?', line1: hasBill ? 'needs the bill date' : 'reading day not known yet', line2: '', done: false, ink: '#0b6851' }
@@ -191,7 +194,8 @@ function CycleKpis({row:r, perf, perfLoading, history, reads}:{row:Row;perf:Perf
  const reduction=result&&result.after!=null&&result.before>0?(1-result.after/result.before)*100:null;
  const start=r.r0At, end=r.nextAt;
  const date=(v:number)=>day(new Date(v).toISOString());
- const schedule=(a:number,b:number,done:boolean)=>date(a)+' – '+date(b)+' · '+(done?'Completed':Date.now()>b+D?'Overdue':Date.now()>=a?'Due':'Upcoming');
+ const pkDay=(ms:number)=>Math.floor((ms+5*H)/D);
+ const schedule=(a:number,b:number,v:ReconReading|null)=>date(a)+' – '+date(b)+' · '+(v?(pkDay(Date.parse(v.reading_at))>pkDay(b)?'Completed late ('+day(v.reading_at)+')':'Completed'):Date.now()>b+D?'Overdue':Date.now()>=a?'Due':'Upcoming');
  const tile=(label:string,body:React.ReactNode)=><div style={{border:'1px solid #cde0d8',borderRadius:10,padding:10,minWidth:0,background:'#f5faf7'}}><strong style={{fontSize:12,color:'#0b6851'}}>{label}</strong><div style={{fontSize:13,lineHeight:1.5,marginTop:5,overflowWrap:'anywhere'}}>{body}</div></div>;
  const ft=TONE[r.tone];
  return <div className="recon-kpi2" style={{padding:'0 clamp(12px,2.4vw,24px) 14px'}}><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,300px),1fr))',gap:10}}>
@@ -206,7 +210,7 @@ function CycleKpis({row:r, perf, perfLoading, history, reads}:{row:Row;perf:Perf
   {previous&&actual!=null&&<div>Last cycle: forecast {n0(previous.forecast)}, actual {n0(Number(actual))} kWh{previous.forecast>0?` (${pct(Number(actual),previous.forecast)})`:''}</div>}</div>
  </div>
  </div>
- {start!=null&&end!=null&&end-start>=14*D&&<p style={{margin:'8px 2px 0',fontSize:12,color:'#4b5a52'}}>Visit dates: 1st {schedule(start+D,start+7*D,!!r.v1)} | 2nd {schedule(end-7*D,end-D,!!r.v2)} | Next reading {date(end)}{r.nextEstimated?' (estimated)':''}</p>}
+ {start!=null&&end!=null&&end-start>=14*D&&<p style={{margin:'8px 2px 0',fontSize:12,color:'#4b5a52'}}>Visit dates: 1st {schedule(start+D,start+7*D,r.v1)} | 2nd {schedule(end-7*D,end-D,r.v2)} | Next reading {date(end)}{r.nextEstimated?' (estimated)':''}</p>}
  </div>;
 }
 
@@ -292,21 +296,22 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
   const perfFor = (r: Row) => performanceOf(r, actions.state === 'error' ? null : actions.bySite.get(r.site.site_code) ?? []);
   const perfs = scoped.map(perfFor).filter((p): p is Perf => p != null), verdicts = perfs.map(p => p.verdict);
   // Less / extra units are totalled only where the two visits can be compared fairly.
-  const unitDiffs = perfs.filter(p => p.verdict !== 'Cannot evaluate').map(p => unitsChange(p) ?? 0);
-  const less = unitDiffs.filter(u => u < 0), extra = unitDiffs.filter(u => u > 0), total = (a: number[]) => n0(Math.abs(a.reduce((s, u) => s + u, 0)));
+  const comparable = perfs.filter(p => p.verdict !== 'Cannot evaluate'), doubtful = comparable.filter(p => p.baselineDoubt).length;
+  const unitDiffs = comparable.filter(p => !p.baselineDoubt).map(p => unitsChange(p) ?? 0);
+  const less = unitDiffs.filter(u => u < 0), extra = unitDiffs.filter(u => u > 0), unitLine = (a: number[], sign: string) => `${n0(a.length)} ${a.length === 1 ? 'site' : 'sites'}${a.length ? `, ${sign}${n0(Math.abs(a.reduce((s, u) => s + u, 0)))} kWh/month` : ''}`;
   const nV = (v: Perf['verdict']) => verdicts.filter(x => x === v).length;
   const kpis = [
     { label: 'BILLS LOADED', value: `${n0(k.bills)} / ${n0(scoped.length)}`, sub: 'last bill reading = R0', c: ['#e6f6f2', '#0b6851', '#cdebe3'] },
     { label: '1ST VISIT DONE', value: n0(k.v1), sub: k.bills ? `${Math.round(100 * scoped.filter(r => r.hasBill && r.v1).length / k.bills)}% of billed sites` : 'after the bill', c: ['#e6f2f9', '#0a4f73', '#cbe2f0'] },
     { label: '2ND VISIT DONE', value: n0(k.v2), sub: 'optional unless flagged', c: ['#eef6e8', '#2a5f1b', '#d6e9cb'] },
-    { label: 'IMPROVED? (1ST → 2ND VISIT)', value: actions.state === 'loading' ? '…' : `YES ${n0(nV('Improved') + nV('Partly improved'))} / NO ${n0(nV('Not improved'))}`, sub: `▼ Less units: ${n0(less.length)} ${less.length === 1 ? 'site' : 'sites'}, −${total(less)}\n▲ Extra units: ${n0(extra.length)} ${extra.length === 1 ? 'site' : 'sites'}, +${total(extra)}\n(kWh/month)\n${n0(nV('No excess found'))} not high before · ${n0(nV('Cannot evaluate'))} not yet known`, c: ['#e3f4e9', '#0f5c31', '#bfe3cc'] },
+    { label: 'IMPROVED? (1ST → 2ND VISIT)', value: actions.state === 'loading' ? '…' : `YES ${n0(nV('Improved') + nV('Partly improved'))} / NO ${n0(nV('Not improved'))}`, sub: `▼ Less units: ${unitLine(less, '−')}\n▲ Extra units: ${unitLine(extra, '+')}\n${doubtful ? `${n0(doubtful)} ${doubtful === 1 ? 'site' : 'sites'} not counted: bill reading doubtful\n` : ''}${n0(nV('No excess found'))} not high before · ${n0(nV('Cannot evaluate'))} not yet known`, c: ['#e3f4e9', '#0f5c31', '#bfe3cc'] },
     { label: 'NEXT BILL FORECAST', value: n0(k.exp), sub: `kWh · last bills ${n0(k.last)}${k.last > 0 ? ` (${pct(k.exp, k.last)})` : ''}`, c: ['#fdf0e3', '#8a4b00', '#f3d8bb'] },
   ];
 
   const exportCsv = () => {
     const q = (v: unknown) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
     const head = ['Site', 'Sub-region', 'Grid', 'CO', 'GTL', 'Last bill date', 'Last bill reading', 'MF', 'Last billed kWh', '1st visit', '1st reading', '2nd visit', '2nd reading', 'Next bill date', 'Rate kWh/h', 'Expected kWh', 'Expected reading', 'HQ kWh', 'RMS kWh', 'Status', 'Improved?', 'Less (-) / extra (+) units kWh per month', 'Improvement note'];
-    const lines = list.map(r => { const p = perfFor(r), u = p && unitsChange(p); return [r.site.site_code, r.site.sub_region, r.site.grid, r.co, r.gtl, r.cycle?.reading_date && stamp(r.cycle.reading_date), r.r0, r.mf, r.lastBilled, r.v1 && stamp(r.v1.reading_at), r.v1?.total_register, r.v2 && stamp(r.v2.reading_at), r.v2?.total_register, r.nextAt && stamp(new Date(r.nextAt).toISOString()), r.rate?.toFixed(2), r.expected?.toFixed(0), r.expectedReading?.toFixed(2), r.hq, r.rmsHour && (r.rmsHour * 720).toFixed(0), r.status, p && ANSWER[p.verdict] + (p.provisional ? ' (provisional)' : ''), u?.toFixed(0), p?.short].map(q).join(','); });
+    const lines = list.map(r => { const p = perfFor(r), u = p && unitsChange(p); return [r.site.site_code, r.site.sub_region, r.site.grid, r.co, r.gtl, r.cycle?.reading_date && stamp(r.cycle.reading_date), r.r0, r.mf, r.lastBilled, r.v1 && stamp(r.v1.reading_at), r.v1?.total_register, r.v2 && stamp(r.v2.reading_at), r.v2?.total_register, r.nextAt && stamp(new Date(r.nextAt).toISOString()), r.rate?.toFixed(2), r.expected?.toFixed(0), r.expectedReading?.toFixed(2), r.hq, r.rmsHour && (r.rmsHour * 720).toFixed(0), r.status, p && ANSWER[p.verdict] + (p.provisional ? ' (provisional)' : ''), u?.toFixed(0), p && [p.short, p.baselineDoubt].filter(Boolean).join('. ')].map(q).join(','); });
     const blob = new Blob(['﻿' + [head.map(q).join(','), ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `MeterGuard_${regionName}_Bill_Recon.csv`; a.click(); URL.revokeObjectURL(a.href);
   };

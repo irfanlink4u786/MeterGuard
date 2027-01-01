@@ -19,6 +19,8 @@ export type Perf = {
   short: string;
   before: number | null; after: number | null; change: number | null; limit: number | null; limitBasis: 'RMS' | 'HQ' | null;
   excessBefore: number | null; excessAfter: number | null; gapDays: number; peakShare: number | null; savingMonth: number | null; action: PerfAction | null;
+  /** Why the "before" rate is doubtful: such a site is left out of the less / extra unit totals. */
+  baselineDoubt: string | null;
 };
 
 const f = (v: number) => v.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -38,7 +40,7 @@ export function evaluate(x: PerfInput): Perf {
   const used = (x.v2.total - x.v1.total) * x.mf, peakUsed = x.v1.peak != null && x.v2.peak != null ? (x.v2.peak - x.v1.peak) * x.mf : null;
   const peakShare = after != null && used > 0 && peakUsed != null && peakUsed >= 0 && peakUsed <= used ? peakUsed / used * 100 : null;
   const over = (r: number | null) => r == null || limit == null ? null : Math.max(0, r - limit);
-  const out = { before, after, change, limit, limitBasis, excessBefore: over(before), excessAfter: over(after), gapDays, peakShare, action } as const;
+  const out = { before, after, change, limit, limitBasis, excessBefore: over(before), excessAfter: over(after), gapDays, peakShare, action, baselineDoubt: x.baselineDoubt } as const;
   const none = (summary: string, next: string, short: string): Perf => ({ ...out, verdict: 'Cannot evaluate', provisional: false, summary, reasons: [], next, short, savingMonth: null });
 
   if (after == null) return none('The 2nd visit reading is not plausible against the 1st visit.', 'Check the meter photos and correct the reading.', '2nd visit reading is wrong: check photo');
