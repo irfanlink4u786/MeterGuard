@@ -79,3 +79,10 @@ export function evaluate(x: PerfInput): Perf {
     : `Still ${f(after - limit)} kWh/h above ${limitBasis} limit${peakShare != null && peakShare > PERF.peakShare ? ', high peak-hour use' : ''}`;
   return { ...out, short, verdict, provisional, summary, reasons, next, savingMonth: before > limit && after < before && !x.baselineDoubt ? (before - after) * PERF.hoursPerMonth : null };
 }
+
+/** YES / NO answer shown to the user. Sites that were never high, or cannot be compared yet, get neither. */
+export const ANSWER: Record<Verdict, string> = {
+  'Improved': 'YES', 'Partly improved': 'YES, PARTLY', 'Not improved': 'NO', 'No excess found': 'NOT HIGH BEFORE', 'Cannot evaluate': 'NOT YET KNOWN',
+};
+/** Change in units over a 720 h month at the two measured rates: negative = less units, positive = extra units. */
+export const unitsChange = (p: Perf): number | null => p.before == null || p.after == null ? null : (p.after - p.before) * PERF.hoursPerMonth;

@@ -3,7 +3,7 @@ import AllVisits from './AllVisits';
 import NeverVisited from './NeverVisited';
 import ForecastActual from './ForecastActual';
 import PerformanceCard from './PerformanceCard';
-import { evaluate, type Perf, type PerfAction } from './performance';
+import { ANSWER, PERF, evaluate, unitsChange, type Perf, type PerfAction } from './performance';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { dayIn, monthBefore, nextOnDay, useReadingDays, type ReadingDay } from './readingDates';
 
@@ -155,6 +155,17 @@ export function build(site: ReconSite, reads: ReconReading[], cycle: ReconCycle 
   return { site, co: m?.cluster_owner || site.cluster_owner || '—', gtl: m?.ms_gtl || '—', hasBill, cycle, mf, r0At, r0, v1, v2, nextAt, nextEstimated, usedSoFar, rate, rateBasis, hoursLeft, expected, expectedReading, hq, rmsHour, lastBilled, status, tone, steps: [s1, s2, s3, s4], cmp, note, sort, start, stale };
 }
 
+/** Before the 2nd visit: YES / NO is not known yet, but the less / extra units of the 1st visit forecast are. */
+function FirstVisitView({ row: r }: { row: Row }) {
+  const rms = r.rmsHour && r.rmsHour > 0 ? r.rmsHour : null, limitHour = rms ?? (r.hq != null ? r.hq / 720 : null), basis = rms ? 'RMS' : 'HQ';
+  const diff = r.expected != null && limitHour != null ? Math.round(r.expected - limitHour * 720) : null;
+  const limit = limitHour != null ? limitHour * PERF.tolerance : null;
+  return <><b style={{ fontSize: 20, color: '#33403a' }}>NOT YET KNOWN</b><br />
+    {diff != null && <><b style={{ fontSize: 15, color: diff > 0 ? '#8f0f28' : '#0f5c31' }}>{diff > 0 ? '▲ Extra units: +' : diff < 0 ? '▼ Less units: −' : 'Same units: '}{n0(Math.abs(diff))} kWh vs {basis}</b> (next bill forecast)<br /></>}
+    {r.rate != null && limit != null && r.rate > limit ? <>Now {n2(r.rate)} kWh/h. For YES, the 2nd visit must show <b>{n2(Math.min(limit, r.rate * (1 - PERF.minDrop / 100)))} kWh/h or less</b></>
+      : r.rate != null && limit != null ? <>Now {n2(r.rate)} kWh/h, within the {basis} limit</> : 'Awaiting 2nd visit'}</>;
+}
+
 function CycleKpis({row:r, perf, perfLoading, history, reads}:{row:Row;perf:Perf|null;perfLoading:boolean;history:ReconCycle[];reads:ReconReading[]}) {
  const D=24*H;
  const ordered=history.filter(c=>c.reading_date&&c.baseline_total!=null&&c.bill_pdf_path).sort((a,b)=>Date.parse(a.reading_date!)-Date.parse(b.reading_date!));
@@ -184,7 +195,7 @@ function CycleKpis({row:r, perf, perfLoading, history, reads}:{row:Row;perf:Perf
  const tile=(label:string,body:React.ReactNode)=><div style={{border:'1px solid #cde0d8',borderRadius:10,padding:10,minWidth:0,background:'#f5faf7'}}><strong style={{fontSize:12,color:'#0b6851'}}>{label}</strong><div style={{fontSize:13,lineHeight:1.5,marginTop:5,overflowWrap:'anywhere'}}>{body}</div></div>;
  const ft=TONE[r.tone];
  return <div className="recon-kpi2" style={{padding:'0 clamp(12px,2.4vw,24px) 14px'}}><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,300px),1fr))',gap:10}}>
- {perf?<PerformanceCard perf={perf} loading={perfLoading}/>:tile('IMPROVEMENT AFTER 2ND VISIT',result&&result.after!=null?<><b>{n2(result.before)} → {n2(result.after)} kWh/h</b><br/><span style={{color:reduction!=null&&reduction>0?'#0b6b34':reduction!=null&&reduction<0?'#b0122f':'#475569'}}>{reduction==null?'Zero baseline':reduction>0?n2(reduction)+'% reduced':reduction<0?n2(-reduction)+'% increased':'No change'}</span><br/><small>{reduction!=null&&reduction>0?'Positive improvement — supervisor appreciation subject to verified illegal connection removal.':'Compare visit evidence before closure.'}</small></>:r.v1?'Awaiting 2nd visit':'Awaiting 1st and 2nd visit')}
+ {perf?<PerformanceCard perf={perf} loading={perfLoading}/>:tile('IMPROVED? (1ST → 2ND VISIT)',result&&result.after!=null?<><b>{n2(result.before)} → {n2(result.after)} kWh/h</b><br/><span style={{color:reduction!=null&&reduction>0?'#0b6b34':reduction!=null&&reduction<0?'#b0122f':'#475569'}}>{reduction==null?'Zero baseline':reduction>0?n2(reduction)+'% reduced':reduction<0?n2(-reduction)+'% increased':'No change'}</span><br/><small>{reduction!=null&&reduction>0?'Positive improvement — supervisor appreciation subject to verified illegal connection removal.':'Compare visit evidence before closure.'}</small></>:r.v1?<FirstVisitView row={r}/>:'Awaiting 1st and 2nd visit')}
  <div style={{border:`1px solid ${ft.edge}`,borderRadius:10,padding:12,minWidth:0,background:ft.bg,overflowWrap:'anywhere'}}>
   <strong style={{fontSize:12,color:ft.ink}}>NEXT BILL FORECAST</strong>
   <div style={{fontSize:13,lineHeight:1.5,marginTop:5}}>{r.expected==null?<b>{r.note||'Awaiting visit'}</b>:<>
@@ -278,20 +289,24 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
     bills: scoped.filter(r => r.hasBill).length, v1: scoped.filter(r => r.v1).length, v2: scoped.filter(r => r.v2).length,
     exp: withExp.reduce((s, r) => s + r.expected!, 0), last: withExp.reduce((s, r) => s + r.lastBilled!, 0),
   };
-  const verdicts = scoped.map(r => performanceOf(r, actions.state === 'error' ? null : actions.bySite.get(r.site.site_code) ?? [])?.verdict);
+  const perfFor = (r: Row) => performanceOf(r, actions.state === 'error' ? null : actions.bySite.get(r.site.site_code) ?? []);
+  const perfs = scoped.map(perfFor).filter((p): p is Perf => p != null), verdicts = perfs.map(p => p.verdict);
+  // Less / extra units are totalled only where the two visits can be compared fairly.
+  const unitDiffs = perfs.filter(p => p.verdict !== 'Cannot evaluate').map(p => unitsChange(p) ?? 0);
+  const less = unitDiffs.filter(u => u < 0), extra = unitDiffs.filter(u => u > 0), total = (a: number[]) => n0(Math.abs(a.reduce((s, u) => s + u, 0)));
   const nV = (v: Perf['verdict']) => verdicts.filter(x => x === v).length;
   const kpis = [
     { label: 'BILLS LOADED', value: `${n0(k.bills)} / ${n0(scoped.length)}`, sub: 'last bill reading = R0', c: ['#e6f6f2', '#0b6851', '#cdebe3'] },
     { label: '1ST VISIT DONE', value: n0(k.v1), sub: k.bills ? `${Math.round(100 * scoped.filter(r => r.hasBill && r.v1).length / k.bills)}% of billed sites` : 'after the bill', c: ['#e6f2f9', '#0a4f73', '#cbe2f0'] },
     { label: '2ND VISIT DONE', value: n0(k.v2), sub: 'optional unless flagged', c: ['#eef6e8', '#2a5f1b', '#d6e9cb'] },
-    { label: 'IMPROVED AFTER VISIT', value: actions.state === 'loading' ? '…' : n0(nV('Improved') + nV('Partly improved')), sub: `not improved ${n0(nV('Not improved'))} · no excess ${n0(nV('No excess found'))} · not evaluated ${n0(nV('Cannot evaluate'))}`, c: ['#e3f4e9', '#0f5c31', '#bfe3cc'] },
+    { label: 'IMPROVED? (1ST → 2ND VISIT)', value: actions.state === 'loading' ? '…' : `YES ${n0(nV('Improved') + nV('Partly improved'))} / NO ${n0(nV('Not improved'))}`, sub: `▼ Less units: ${n0(less.length)} ${less.length === 1 ? 'site' : 'sites'}, −${total(less)}\n▲ Extra units: ${n0(extra.length)} ${extra.length === 1 ? 'site' : 'sites'}, +${total(extra)}\n(kWh/month)\n${n0(nV('No excess found'))} not high before · ${n0(nV('Cannot evaluate'))} not yet known`, c: ['#e3f4e9', '#0f5c31', '#bfe3cc'] },
     { label: 'NEXT BILL FORECAST', value: n0(k.exp), sub: `kWh · last bills ${n0(k.last)}${k.last > 0 ? ` (${pct(k.exp, k.last)})` : ''}`, c: ['#fdf0e3', '#8a4b00', '#f3d8bb'] },
   ];
 
   const exportCsv = () => {
     const q = (v: unknown) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-    const head = ['Site', 'Sub-region', 'Grid', 'CO', 'GTL', 'Last bill date', 'Last bill reading', 'MF', 'Last billed kWh', '1st visit', '1st reading', '2nd visit', '2nd reading', 'Next bill date', 'Rate kWh/h', 'Expected kWh', 'Expected reading', 'HQ kWh', 'RMS kWh', 'Status'];
-    const lines = list.map(r => [r.site.site_code, r.site.sub_region, r.site.grid, r.co, r.gtl, r.cycle?.reading_date && stamp(r.cycle.reading_date), r.r0, r.mf, r.lastBilled, r.v1 && stamp(r.v1.reading_at), r.v1?.total_register, r.v2 && stamp(r.v2.reading_at), r.v2?.total_register, r.nextAt && stamp(new Date(r.nextAt).toISOString()), r.rate?.toFixed(2), r.expected?.toFixed(0), r.expectedReading?.toFixed(2), r.hq, r.rmsHour && (r.rmsHour * 720).toFixed(0), r.status].map(q).join(','));
+    const head = ['Site', 'Sub-region', 'Grid', 'CO', 'GTL', 'Last bill date', 'Last bill reading', 'MF', 'Last billed kWh', '1st visit', '1st reading', '2nd visit', '2nd reading', 'Next bill date', 'Rate kWh/h', 'Expected kWh', 'Expected reading', 'HQ kWh', 'RMS kWh', 'Status', 'Improved?', 'Less (-) / extra (+) units kWh per month', 'Improvement note'];
+    const lines = list.map(r => { const p = perfFor(r), u = p && unitsChange(p); return [r.site.site_code, r.site.sub_region, r.site.grid, r.co, r.gtl, r.cycle?.reading_date && stamp(r.cycle.reading_date), r.r0, r.mf, r.lastBilled, r.v1 && stamp(r.v1.reading_at), r.v1?.total_register, r.v2 && stamp(r.v2.reading_at), r.v2?.total_register, r.nextAt && stamp(new Date(r.nextAt).toISOString()), r.rate?.toFixed(2), r.expected?.toFixed(0), r.expectedReading?.toFixed(2), r.hq, r.rmsHour && (r.rmsHour * 720).toFixed(0), r.status, p && ANSWER[p.verdict] + (p.provisional ? ' (provisional)' : ''), u?.toFixed(0), p?.short].map(q).join(','); });
     const blob = new Blob(['﻿' + [head.map(q).join(','), ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `MeterGuard_${regionName}_Bill_Recon.csv`; a.click(); URL.revokeObjectURL(a.href);
   };
@@ -345,7 +360,7 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
     {view === 'never' ? <NeverVisited rows={scoped} readings={readings} regionName={regionName} onEvidence={id => setOpen(id)} />
     : view === 'visits' ? <AllVisits rows={scoped} readings={readings} cycles={cycles} regionName={regionName} onEvidence={id => setOpen(id)} />
     : view === 'forecast' ? <ForecastActual rows={scoped} readings={readings} cycles={cycles} regionName={regionName} onEvidence={id => setOpen(id)} /> : <>
-    <div className="recon-kpis" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(145px,1fr))' }}>{kpis.map(x => <div key={x.label} style={{ background: x.c[0], borderColor: x.c[2] }}><span style={{ color: x.c[1] }}>{x.label}</span><b>{x.value}</b><small>{x.sub}</small></div>)}</div>
+    <div className="recon-kpis" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(145px,1fr))' }}>{kpis.map(x => <div key={x.label} style={{ background: x.c[0], borderColor: x.c[2] }}><span style={{ color: x.c[1] }}>{x.label}</span><b>{x.value}</b><small style={{ whiteSpace: 'pre-line' }}>{x.sub}</small></div>)}</div>
     <div className="recon-chips">{FILTERS.map(f => { const on = f.key === filter; return <button type="button" key={f.key} onClick={() => setFilter(f.key)} className={on ? 'on' : ''}><i style={{ background: TONE[f.tone].head }} />{f.label} <b>{n0(scoped.filter(f.test).length)}</b></button>; })}</div>
 
     <div className="recon-list">
