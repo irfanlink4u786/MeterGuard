@@ -15,6 +15,8 @@ export type PerfInput = {
 export type Verdict = 'Improved' | 'Partly improved' | 'Not improved' | 'No excess found' | 'Cannot evaluate';
 export type Perf = {
   verdict: Verdict; provisional: boolean; summary: string; reasons: string[]; next: string;
+  /** One-line reason for the card. */
+  short: string;
   before: number | null; after: number | null; change: number | null; limit: number | null; limitBasis: 'RMS' | 'HQ' | null;
   excessBefore: number | null; excessAfter: number | null; gapDays: number; peakShare: number | null; savingMonth: number | null; action: PerfAction | null;
 };
@@ -37,12 +39,12 @@ export function evaluate(x: PerfInput): Perf {
   const peakShare = after != null && used > 0 && peakUsed != null && peakUsed >= 0 && peakUsed <= used ? peakUsed / used * 100 : null;
   const over = (r: number | null) => r == null || limit == null ? null : Math.max(0, r - limit);
   const out = { before, after, change, limit, limitBasis, excessBefore: over(before), excessAfter: over(after), gapDays, peakShare, action } as const;
-  const none = (summary: string, next: string): Perf => ({ ...out, verdict: 'Cannot evaluate', provisional: false, summary, reasons: [], next, savingMonth: null });
+  const none = (summary: string, next: string, short: string): Perf => ({ ...out, verdict: 'Cannot evaluate', provisional: false, summary, reasons: [], next, short, savingMonth: null });
 
-  if (after == null) return none('The 2nd visit reading is not plausible against the 1st visit.', 'Check the meter photos and correct the reading.');
-  if (before == null) return none('There is no valid rate before the 1st visit to compare with.', 'Check the bill or starting reading.');
-  if (gapDays < PERF.minGapDays) return none(`Only ${f(gapDays)} days between the ${action ? 'action' : '1st visit'} and the 2nd visit; at least ${PERF.minGapDays} are needed.`, 'Take one more reading after the 7-day gap.');
-  if (limit == null) return none('No RMS or HQ criteria for this site.', 'Add the RMS load or HQ criteria.');
+  if (after == null) return none('The 2nd visit reading is not plausible against the 1st visit.', 'Check the meter photos and correct the reading.', '2nd visit reading is wrong: check photo');
+  if (before == null) return none('There is no valid rate before the 1st visit to compare with.', 'Check the bill or starting reading.', 'No valid reading before the 1st visit');
+  if (gapDays < PERF.minGapDays) return none(`Only ${f(gapDays)} days between the ${action ? 'action' : '1st visit'} and the 2nd visit; at least ${PERF.minGapDays} are needed.`, 'Take one more reading after the 7-day gap.', `Visit gap under ${PERF.minGapDays} days: take one more reading`);
+  if (limit == null) return none('No RMS or HQ criteria for this site.', 'Add the RMS load or HQ criteria.', 'RMS / HQ criteria not set');
 
   const drop = change == null ? 0 : -change, lim = `${limitBasis} limit ${f(limit)} kWh/h`;
   const reasons: string[] = [];
@@ -70,5 +72,10 @@ export function evaluate(x: PerfInput): Perf {
   if (credit && !action) reasons.push(x.actions ? 'No action is logged between the two visits, so the result cannot be credited to security.' : 'The action log could not be loaded, so the security action is not confirmed.');
   if (credit && x.baselineDoubt) reasons.push(x.baselineDoubt);
   const provisional = credit && (!action || !!x.baselineDoubt);
-  return { ...out, verdict, provisional, summary, reasons, next, savingMonth: before > limit && after < before && !x.baselineDoubt ? (before - after) * PERF.hoursPerMonth : null };
+  const short = verdict === 'No excess found' ? `Within ${limitBasis} limit at both visits`
+    : verdict === 'Improved' ? (!x.actions ? 'Action log not loaded' : !action ? 'Within limit, but no action logged' : x.baselineDoubt ? 'Within limit; confirm with next bill' : `Now within ${limitBasis} limit`)
+    : after <= limit ? `Within limit, but fell under ${PERF.minDrop}%`
+    : before <= limit ? 'New excess after the 1st visit'
+    : `Still ${f(after - limit)} kWh/h above ${limitBasis} limit${peakShare != null && peakShare > PERF.peakShare ? ', high peak-hour use' : ''}`;
+  return { ...out, short, verdict, provisional, summary, reasons, next, savingMonth: before > limit && after < before && !x.baselineDoubt ? (before - after) * PERF.hoursPerMonth : null };
 }
