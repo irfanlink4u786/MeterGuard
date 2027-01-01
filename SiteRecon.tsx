@@ -345,7 +345,7 @@ export default function SiteRecon({ sites, readings, cycles, rmsCriteria, master
     {view === 'never' ? <NeverVisited rows={scoped} readings={readings} regionName={regionName} onEvidence={id => setOpen(id)} />
     : view === 'visits' ? <AllVisits rows={scoped} readings={readings} cycles={cycles} regionName={regionName} onEvidence={id => setOpen(id)} />
     : view === 'forecast' ? <ForecastActual rows={scoped} readings={readings} cycles={cycles} regionName={regionName} onEvidence={id => setOpen(id)} /> : <>
-    <div className="recon-kpis" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))' }}>{kpis.map(x => <div key={x.label} style={{ background: x.c[0], borderColor: x.c[2] }}><span style={{ color: x.c[1] }}>{x.label}</span><b>{x.value}</b><small>{x.sub}</small></div>)}</div>
+    <div className="recon-kpis" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(145px,1fr))' }}>{kpis.map(x => <div key={x.label} style={{ background: x.c[0], borderColor: x.c[2] }}><span style={{ color: x.c[1] }}>{x.label}</span><b>{x.value}</b><small>{x.sub}</small></div>)}</div>
     <div className="recon-chips">{FILTERS.map(f => { const on = f.key === filter; return <button type="button" key={f.key} onClick={() => setFilter(f.key)} className={on ? 'on' : ''}><i style={{ background: TONE[f.tone].head }} />{f.label} <b>{n0(scoped.filter(f.test).length)}</b></button>; })}</div>
 
     <div className="recon-list">
